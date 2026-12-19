@@ -23,9 +23,13 @@ ns.Hud = Hud
 local sin, min, max, ceil, floor = math.sin, math.min, math.max, math.ceil, math.floor
 
 local MAX_CHARGES = 4                 -- maximum Arcane Blast charges
+local MAX_HEAT = 3                    -- maximum Heating Up stacks for Pyroblast
 local PROC = 64                       -- proc icons, left and right
 local CR_W, CR_H, CR_GAP = 26, 34, 32 -- charge crystals, and the gap between two crystals
 local BAR_W, BAR_H = 124, 4           -- charge window bar
+local HEAT_W, HEAT_H, HEAT_GAP = 22, 28, 28   -- Heating Up fire crystals (bottom)
+local HEAT_BAR_W, HEAT_BAR_H = 96, 4          -- Heating Up window bar
+local PYRO_ICON = 46                          -- Pyroblast icon shown above the fire crystals at 3 stacks
 local POM, POM_GAP = 46, 10           -- active buff icons (Presence of Mind, Eureka), and their gap
 local REMIND, REMIND_GAP = 30, 38     -- pre-combat reminders
 
@@ -54,6 +58,7 @@ local DECOR = { file = 449486, grey = { clear = true }, w = 2.0, h = 4.0, offset
 local PROC_SOUND = {
   barrage = { kit = 3333, alt = 3175, file = "barrage", say = "Missile Barrage" },      -- Arcane Missiles, else the minimap ping
   clear = { kit = 4874, alt = 18019, file = "clear", say = "Clearcasting" },   -- Clearcasting (the spell), else the Battle.net notification
+  heat = { kit = 8959, alt = 3175, file = "heat", say = "Heating Up" },        -- Raid warning, else the minimap ping
 }
 -- Game sounds offered by name in the settings. An id this client does not play is skipped.
 local SOUNDS = {
@@ -73,16 +78,18 @@ local SOUNDS = {
   { 1642, "Arcane Intellect" },
 }
 
-local root, mover, fight, prep, bar, barText
-local procs, buffs, crystals, reminders, halos, ghosts = {}, {}, {}, {}, {}, {}
+local root, mover, fight, prep, bar, barText, heatBar, heatBarText, pyroIcon
+local procs, buffs, crystals, heatCrystals, reminders, halos, ghosts = {}, {}, {}, {}, {}, {}, {}
 local fightAlpha, prepAlpha = 0, 0
 local fightHidden = true                               -- the combat group is fully transparent
 local resting = false                                  -- resting in a city (read on each state pass, not each frame)
 local shownFight, shownPrep = -1, -1                   -- last opacities given to the two groups
-local hotBlend = 0
+local hotBlend, heatHotBlend = 0, 0
 local crystalsFor, crystalsStill = -1, false           -- crystal state at the last draw
 local crystalsShown = -1                               -- number of crystals shown
+local heatFor, heatStill, heatShown = -1, false, -1    -- Heating Up crystal state
 local barOn, barSeconds = false, nil
+local heatBarOn, heatBarSeconds = false, nil
 local previewUntil = -1                                -- decoration preview from the settings, until this time
 
 -- ------------------------------------------------------------------ geometry
@@ -344,6 +351,164 @@ local function drawTime(b, now)
   end
 end
 
+-- ------------------------------------------------------------------ Heating Up (bottom)
+-- 1 to 3 fire crystals below the character, with a duration bar underneath and a glowing Pyroblast icon
+-- above them once 3 stacks are reached.
+local function makeHeatCrystal(parent)
+  local f = CreateFrame("Frame", nil, parent)
+  f:SetSize(HEAT_W, HEAT_H)
+  f.glow = UI.Tex(f, "BACKGROUND", "glow", C.fire, 0, "ADD", -1)
+  f.glow:SetPoint("CENTER")
+  f.glow:SetSize(HEAT_W * 3, HEAT_H * 2.6)
+  f.socket = UI.Tex(f, "BORDER", "diamond", C.socket, 0.95)
+  f.socket:SetAllPoints()
+  f.fill = UI.Tex(f, "ARTWORK", "diamond", C.fire, 0)
+  f.fill:SetPoint("CENTER")
+  f.fill:SetSize(HEAT_W, HEAT_H)
+  f.edge = UI.Tex(f, "OVERLAY", "diamond-edge", C.fireEdge, 0.45)
+  f.edge:SetAllPoints()
+  f.spark = UI.Tex(f, "OVERLAY", "spark", C.fireHi, 0, "ADD", 2)
+  f.spark:SetSize(16, 16)
+  f.spark:SetPoint("CENTER", -4, 6)
+  f.level, f.pop = 0, 0
+  f:Hide()
+  return f
+end
+
+local function heatCount()
+  return min(MAX_HEAT, max(0, State.heat or 0))
+end
+
+local function layoutHeatCrystals(shown)
+  heatShown = shown
+  local show = ns.db.showHeat ~= false
+  for i, f in ipairs(heatCrystals) do
+    if i <= shown and show then
+      f:ClearAllPoints()
+      f:SetPoint("CENTER", root, "CENTER", (i - (shown + 1) / 2) * HEAT_GAP, bottomY())
+      f:Show()
+    else
+      f:Hide()
+    end
+  end
+end
+
+local function drawHeatBarText(now)
+  local expire = State.heatExpire
+  local text = ""
+  if expire then
+    local v, unit = gameTime(expire - now)
+    text = string.format("%d %s", v, unit)
+  end
+  if text ~= heatBarSeconds then
+    heatBarSeconds = text
+    heatBarText:SetText(text)
+  end
+end
+
+local function refreshHeat(now)
+  local show = ns.db.showHeat ~= false
+  local n = State.heat or 0
+  local on = show and n > 0
+  if on ~= heatBarOn then
+    heatBarOn = on
+    heatBar:SetAlpha(on and 1 or 0)
+    if not on then
+      heatBarSeconds = nil
+      heatBarText:SetText("")
+    end
+  end
+  if on then drawHeatBarText(now) end
+
+  local pyroOn = show and n >= MAX_HEAT
+  if pyroOn ~= pyroIcon.on then
+    pyroIcon.on = pyroOn
+    if pyroOn then
+      pyroIcon.icon:SetTexture(Spells.Icon("pyro") or 134400)
+      pyroIcon.pop = 1
+      pyroIcon:Show()
+    end
+  end
+  if pyroOn then
+    local expire, total = State.heatExpire, State.heatDur or State.Duration("heat")
+    if expire and total and total > 0 then
+      setCooldown(pyroIcon, expire - total, total)
+    else
+      setCooldown(pyroIcon, 0, 0)
+    end
+  end
+end
+
+local function animateHeat(dt, now)
+  local n = State.heat or 0
+  local full = n >= MAX_HEAT
+  local shown = heatCount()
+  if shown ~= heatShown then layoutHeatCrystals(shown) end
+  local blend = UI.Approach(heatHotBlend, full and 1 or 0, dt, 6)
+  if blend ~= heatHotBlend or n ~= heatFor or not heatStill then
+    heatHotBlend, heatFor = blend, n
+    local still = true
+    local r, g, b = UI.Mix(C.fire, C.fireHi, heatHotBlend)
+    for i, f in ipairs(heatCrystals) do
+      local on = i <= n
+      f.level = UI.Approach(f.level, on and 1 or 0, dt, on and 18 or 9)
+      f.pop = UI.Approach(f.pop, 0, dt, 7)
+      local settled = f.pop == 0 and f.level == (on and 1 or 0)
+      if not settled then still = false end
+      if not (settled and not on and f.drawnOff) then
+        local scale = 1 + f.pop * 0.6
+        f.fill:SetSize(HEAT_W * scale, HEAT_H * scale)
+        f.fill:SetVertexColor(r, g, b, f.level)
+        local gs = 1 + f.pop * 0.45
+        f.glow:SetSize(HEAT_W * 3 * gs, HEAT_H * 2.6 * gs)
+        f.glow:SetVertexColor(r, g, b, min(1, f.level * (0.40 + 0.25 * heatHotBlend) + f.pop * 0.55))
+        local er, eg, eb = UI.Mix(C.fireEdge, C.fireHi, f.level)
+        f.edge:SetVertexColor(er, eg, eb, 0.45 + 0.55 * f.level)
+        f.spark:SetVertexColor(1, 1, 1, f.level * (0.50 + 0.35 * heatHotBlend))
+        f.drawnOff = settled and not on
+      end
+    end
+    heatStill = still
+  end
+
+  if heatBarOn then
+    drawHeatBarText(now)
+    local r, g, b = UI.Mix(C.fire, C.fireHi, heatHotBlend)
+    local frac = 1
+    local expire, total = State.heatExpire, State.heatDur or State.Duration("heat")
+    if expire and total and total > 0 then
+      frac = min(1, max(0, (expire - now) / total))
+      if frac < 0.25 then r, g, b = UI.MixTo(C.bad, r, g, b, frac / 0.25) end
+    end
+    if frac ~= heatBar.frac then
+      heatBar.frac = frac
+      heatBar:SetValue(frac)
+    end
+    if heatBar.fill then heatBar.fill:SetVertexColor(r, g, b, 1) end
+  end
+
+  if pyroIcon.on or pyroIcon.vis > 0 then
+    pyroIcon.vis = UI.Approach(pyroIcon.vis, pyroIcon.on and 1 or 0, dt, pyroIcon.on and 14 or 10)
+    pyroIcon.pop = UI.Approach(pyroIcon.pop, 0, dt, 7)
+    if pyroIcon.vis ~= pyroIcon.shown then
+      pyroIcon.shown = pyroIcon.vis
+      pyroIcon:SetAlpha(pyroIcon.vis)
+    end
+    if pyroIcon.vis <= 0 and not pyroIcon.on then
+      pyroIcon:Hide()
+    else
+      drawTime(pyroIcon, now)
+      local pulse = 0.5 + 0.5 * sin(now * 4.4)
+      pyroIcon.glow:SetVertexColor(C.fireHi[1], C.fireHi[2], C.fireHi[3], min(1, 0.35 + 0.20 * pulse + pyroIcon.pop * 0.45))
+      if pyroIcon.pop ~= pyroIcon.popDrawn then
+        pyroIcon.popDrawn = pyroIcon.pop
+        local s = PYRO_ICON * (2.0 + pyroIcon.pop * 0.8)
+        pyroIcon.glow:SetSize(s, s)
+      end
+    end
+  end
+end
+
 -- ------------------------------------------------------------------ procs, left and right
 local function refreshProcs()
   local show = ns.db.showProcs
@@ -582,6 +747,11 @@ function Hud.Layout()
   bar:ClearAllPoints()
   bar:SetPoint("CENTER", root, "CENTER", 0, topY() - CR_H / 2 - 10)
   layoutBuffs()
+  layoutHeatCrystals(heatCount())
+  heatBar:ClearAllPoints()
+  heatBar:SetPoint("CENTER", root, "CENTER", 0, bottomY() - HEAT_H / 2 - 10)
+  pyroIcon:ClearAllPoints()
+  pyroIcon:SetPoint("CENTER", root, "CENTER", 0, bottomY() + HEAT_H / 2 + PYRO_ICON / 2 + 10)
   refreshReminders(true)
   -- markers shown when the HUD is unlocked: where each zone will land
   local spots = { { -sp, 0, PROC }, { sp, 0, PROC }, { 0, topY(), CR_H }, { 0, bottomY(), REMIND } }
@@ -787,6 +957,11 @@ local function settleHidden()
       f:SetAlpha(0)
     end
   end
+  if pyroIcon and not pyroIcon.on and pyroIcon.vis > 0 then
+    pyroIcon.vis, pyroIcon.shown = 0, 0
+    pyroIcon:SetAlpha(0)
+    pyroIcon:Hide()
+  end
   for _, h in ipairs(halos) do
     if h.t0 then
       h.t0 = nil
@@ -799,7 +974,7 @@ end
 -- (there they come back when a hostile target is selected).
 local function wantedPrep()
   local db = ns.db
-  if not db.enabled or db.showReminders == false or #State.reminders == 0 then return 0 end
+  if not db.enabled or db.showReminders == false or #State.reminders == 0 or (State.heat or 0) > 0 then return 0 end
   return (State.live or not resting) and 1 or 0
 end
 
@@ -828,6 +1003,9 @@ local function onUpdate(_, dt)
     animateCrystals(dt)
     animateBar(now)
   end
+  if ns.db.showHeat ~= false then
+    animateHeat(dt, now)
+  end
   animateProcs(dt, now)
   animateBuffs(dt, now)
   animateHalos(now)
@@ -837,6 +1015,7 @@ function Hud.Refresh()
   if not root then return end
   local now = GetTime()
   refreshBar(now)
+  refreshHeat(now)
   refreshProcs()
   refreshBuffs()
   refreshReminders()
@@ -883,6 +1062,22 @@ function Hud.Build()
   barText = UI.Text(bar, 12, C.muted, UI.FONT.body, "OUTLINE")
   barText:SetPoint("LEFT", bar, "RIGHT", 8, 0)
 
+  for i = 1, MAX_HEAT do
+    heatCrystals[i] = makeHeatCrystal(fight)
+    heatCrystals[i]:SetFrameLevel(level + 5)
+  end
+  heatBar = makeBar(fight)
+  heatBar:SetSize(HEAT_BAR_W, HEAT_BAR_H)
+  heatBarText = UI.Text(heatBar, 12, C.muted, UI.FONT.body, "OUTLINE")
+  heatBarText:SetPoint("LEFT", heatBar, "RIGHT", 8, 0)
+  pyroIcon = makeRound(fight, PYRO_ICON, true, true)
+  pyroIcon.on, pyroIcon.vis = false, 0
+  pyroIcon:SetFrameLevel(level + 5)
+  pyroIcon.icon:SetTexture(134400)
+  pyroIcon.ring:SetVertexColor(C.fireHi[1], C.fireHi[2], C.fireHi[3], 1)
+  pyroIcon:SetAlpha(0)
+  pyroIcon:Hide()
+
   for i, def in ipairs(BUFFS) do
     local f = makeRound(fight, POM, def.timed, def.timed)   -- (Eureka: time left in digits, growing swipe)
     f.def, f.vis, f.on = def, 0, false
@@ -917,6 +1112,7 @@ function Hud.Build()
   end)
   Hud.root, Hud.fight, Hud.prep = root, fight, prep
   Hud.procs, Hud.crystals, Hud.reminders, Hud.bar, Hud.barText = procs, crystals, reminders, bar, barText
+  Hud.heatCrystals, Hud.heatBar, Hud.heatBarText, Hud.pyroIcon = heatCrystals, heatBar, heatBarText, pyroIcon
   Hud.buffs, Hud.pomIcon, Hud.eurekaIcon, Hud.powerIcon = buffs, buffs[1], buffs[2], buffs[3]
   return root
 end
@@ -944,6 +1140,13 @@ ns:On("STACKS", function(n, old)
   end
 end)
 
+ns:On("HEAT", function(n, old)
+  if not root then return end
+  for i = (old or 0) + 1, n do
+    if heatCrystals[i] then heatCrystals[i].pop = 1 end
+  end
+end)
+
 -- A proc arrives: its sound plays. Without the decoration, a round wave leaves its icon; with the
 -- decoration, the wave is an echo of the arc (see refreshProcs).
 ns:On("PROC", function(key)
@@ -952,7 +1155,11 @@ ns:On("PROC", function(key)
   if not def or not ns.db.enabled then return end
   -- found again after a loading screen: already announced (the demo, which starts with a reset, plays its own)
   if not State.demo and GetTime() < (State.quietUntil or 0) then return end
-  if ns.db.flash and ns.db.showProcs then
+  if key == "heat" then
+    if ns.db.flash and ns.db.showHeat ~= false and pyroIcon then
+      spawnHalo(pyroIcon, C.fireHi, PYRO_ICON, PYRO_ICON + 80, 0.45)
+    end
+  elseif ns.db.flash and ns.db.showProcs then
     for _, f in ipairs(procs) do
       if f.def.key == key and not f.decorDef then spawnHalo(f, f.def.color, PROC, PROC + 80, 0.45) end
     end

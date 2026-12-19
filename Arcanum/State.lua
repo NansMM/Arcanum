@@ -20,6 +20,11 @@ local State = {
   stacksExpire = nil,   -- GetTime() at expiry, or nil if unknown
   stacksDur = nil,
   stacksSource = "aura",
+  heat = 0,             -- Heating Up stacks for Pyroblast (0 to 3)
+  heatExpire = nil,
+  heatDur = nil,
+  heatSource = "aura",
+  heatCastCount = nil,
   barrage = { active = false },
   clear = { active = false },
   power = { active = false },    -- Arcane Power: it changes spell costs, and therefore how charges are read
@@ -31,14 +36,16 @@ local State = {
 ns.State = State
 
 local MAX_STACKS = 4
+local MAX_HEAT = 3
 local GRACE = 0.7   -- the game updates the announced cost that long after an Arcane Blast or a change in charges
 
 -- Default durations, replaced by those read in game as soon as an aura is readable.
-local DEFAULT_DUR = { barrage = 15, clear = 15, power = 15, eureka = 8 }
+local DEFAULT_DUR = { barrage = 15, clear = 15, power = 15, eureka = 8, heat = 20 }
 -- Arcane Blast charges (measured in game, 1.60.1): the first Arcane Blast opens an 18 s window;
 -- later ones add a charge without extending it, and no other spell consumes the charges. Whether later casts
 -- extend the window is checked again out of combat on each client (learn.abRefresh).
 local BLAST_WINDOW = 18
+local HEAT_WINDOW = 20
 -- Spells with a cast time: they consume Presence of Mind.
 local CAST_TIME = {
   blast = true, wrath = true, pyro = true, fireball = true, frostbolt = true, frostfire = true,
@@ -48,10 +55,13 @@ local CAST_TIME = {
 local COST_REFS = { "blast", "frostbolt", "fireball", "explosion" }
 -- Spells Arcane Blast's cost is compared with, to read the charges (see blastRatio).
 local RATIO_REFS = { "frostbolt", "fireball" }
+-- Spells Pyroblast's cast time is compared with, to read Heating Up stacks (see pyroRatio).
+local HEAT_REFS = { "fireball", "frostbolt", "scorch" }
 
 local lastCast = {}      -- [key] = GetTime() of the last successful cast
 local pomSpentAt = -100  -- GetTime() of the spell that last spent Presence of Mind
 local cost = {}          -- [key] = current cost (number) or nil
+local castTime = {}      -- [key] = current cast time in ms (number) or nil
 local seenCost = {}      -- [key] = true if a cost > 0 has already been read
 local overlay = {}       -- [spell ID] = true if the button is glowing
 local loadedAt = 0        -- GetTime() of the last world entry (loading screen)
@@ -75,6 +85,7 @@ local function staleAll()
 end
 ns:On("SPELLS", staleAll)
 local stacksChangedAt = -100   -- GetTime() of the last change in the charge count
+local heatChangedAt = -100     -- GetTime() of the last change in the Heating Up stack count
 local pendingBlast            -- { at, from }: an Arcane Blast cast while auras were readable, not counted yet
 local blastTruth = {}         -- { n, expire }: the charges last read from the aura
 
@@ -87,6 +98,7 @@ end
 local function dur(key)
   local l = learn()
   if key == "blast" then return l.abWindow or BLAST_WINDOW end
+  if key == "heat" then return (l.dur and l.dur.heat) or HEAT_WINDOW end
   return (l.dur and l.dur[key]) or DEFAULT_DUR[key]
 end
 State.Duration = dur
@@ -178,12 +190,21 @@ end
 -- Only the costs that are used are read: Arcane Missiles (Missile Barrage) and the reference spells
 -- (Clearcasting, charges). The list is rebuilt when the spellbook changes.
 local costKeys = {}
+local castKeys = {}
 ns:On("SPELLS", function()
   for i = #costKeys, 1, -1 do costKeys[i] = nil end
   for key in pairs(cost) do cost[key] = nil end
   if Spells.Known("missiles") then costKeys[#costKeys + 1] = "missiles" end
   for _, key in ipairs(COST_REFS) do
     if Spells.Known(key) then costKeys[#costKeys + 1] = key end
+  end
+  for i = #castKeys, 1, -1 do castKeys[i] = nil end
+  for key in pairs(castTime) do castTime[key] = nil end
+  if Spells.Known("pyro") then
+    castKeys[#castKeys + 1] = "pyro"
+    for _, key in ipairs(HEAT_REFS) do
+      if Spells.Known(key) then castKeys[#castKeys + 1] = key end
+    end
   end
 end)
 
@@ -201,6 +222,10 @@ local function readCosts(now)
     if c and c > 0 then seenCost[key] = true end
     if c == nil and why == "none" and seenCost[key] then c = 0 end   -- the game no longer announces a cost: free
     cost[key] = c
+  end
+  for i = 1, #castKeys do
+    local key = castKeys[i]
+    castTime[key] = Spells.CastTime(key)
   end
 end
 
@@ -249,7 +274,7 @@ end
 -- Blizzard's Cooldown Manager (Options > Gameplay Enhancements) sees your buffs in combat. If a proc is
 -- in its "Tracked Buffs", its icon answers IsActive() in plain: Arcanum reads it, without modifying anything.
 local CDM_VIEWERS = { "BuffIconCooldownViewer", "BuffBarCooldownViewer" }
-local CDM_KEYS = { "barrage", "clear", "power", "pom" }
+local CDM_KEYS = { "barrage", "clear", "power", "pom", "heat" }
 local cdmKey = {}      -- [cooldownID] = key, or false
 local cdm = {}         -- [key] = true / false, re-read on every scan (five per second at most)
 local cdmMiss = {}     -- [cooldownID] = when the icon last gave no spell id (asked again a few seconds later)
@@ -616,6 +641,98 @@ local function updateBlast(now)
   end
 end
 
+-- ------------------------------------------------------------------ Heating Up (Pyroblast)
+local function setHeat(n, expire, source)
+  local old = State.heat
+  State.heat = n
+  State.heatExpire = n > 0 and expire or nil
+  State.heatSource = source
+  if n ~= old then
+    if source ~= "casttime" then heatChangedAt = GetTime() end
+    ns:Fire("HEAT", n, old)
+    if n >= MAX_HEAT and old < MAX_HEAT then
+      ns:Fire("PROC", "heat")
+    elseif n < MAX_HEAT and old >= MAX_HEAT then
+      ns:Fire("PROC_END", "heat")
+    end
+  end
+end
+
+-- Cast time of Pyroblast relative to a reference spell (Fireball, Frostbolt, Scorch), or nil.
+-- Haste modifiers that apply to every spell cancel out; only Heating Up stacks change this ratio.
+local function pyroRatio()
+  local ct = castTime.pyro
+  if not (ct and ct > 0) then return nil end   -- (0: Presence of Mind, says nothing)
+  for _, key in ipairs(HEAT_REFS) do
+    local r = castTime[key]
+    if r and r > 0 then return ct / r end
+  end
+  return nil
+end
+
+local function heatSettled()
+  return costsAt - math.max(lastCast.pyro or -100, heatChangedAt) >= GRACE
+end
+
+local function updateHeat(now)
+  if State.heat == 0 and not Spells.Known("pyro") then return end
+  local l = learn()
+  local st, a = readAura("heat")
+  local ratio = pyroRatio()
+  local settled = heatSettled()
+  if st == "up" then
+    local n = S.Num(a.applications) or 1
+    if n < 1 then n = 1 end
+    if n > MAX_HEAT then n = MAX_HEAT end
+    local expire, duration = auraTimes("heat", a)
+    State.heatDur = dur("heat")
+    if duration and duration > 0 then State.heatDur = duration end
+    setHeat(n, expire, "aura")
+    if ratio and l.pyroRef and l.pyroRef > 0 and settled then
+      local red = 1 - ratio / l.pyroRef
+      if red >= 0.15 then
+        l.castTracks = true
+        l.pyroStep = red / n
+      end
+    end
+  elseif st == "down" then
+    setHeat(0, nil, "aura")
+    if ratio and settled then l.pyroRef = ratio end
+  else
+    State.heatDur = dur("heat")
+    if State.heat > 0 and State.heatExpire and now >= State.heatExpire then
+      setHeat(0, nil, "timer")
+    end
+    -- Out of combat, if the aura ID was not matched on this client, still learn the base ratio.
+    if not State.combat and ratio and (not l.pyroRef or ratio > l.pyroRef + 0.05) then
+      l.pyroRef = ratio
+    end
+    if ratio and l.pyroRef and l.pyroRef > 0 and settled then
+      local step = (l.pyroStep and l.pyroStep > 0) and l.pyroStep or 0.25
+      local x = (1 - ratio / l.pyroRef) / step
+      local n = math.floor(x + 0.5)
+      State.heatCastCount = x
+      if math.abs(x - n) < 0.2 and n >= 0 and n <= MAX_HEAT then
+        if n ~= State.heat then
+          local exp = n > State.heat and (now + dur("heat")) or (n > 0 and State.heatExpire or nil)
+          setHeat(n, exp, "casttime")
+        elseif n > 0 and State.heatExpire and now >= State.heatExpire then
+          State.heatExpire = nil
+        end
+      end
+    end
+    local glow = overlayed("pyro")
+    if glow == true and now - (lastCast.pyro or -100) > GRACE and State.heat < MAX_HEAT then
+      setHeat(MAX_HEAT, now + dur("heat"), "glow")
+    elseif glow == false and State.heat == MAX_HEAT and State.heatSource == "glow" then
+      setHeat(0, nil, "glow")
+    end
+    if cdmSays("heat", now) == false and State.heat > 0 then
+      setHeat(0, nil, "manager")
+    end
+  end
+end
+
 -- ------------------------------------------------------------------ spell casts
 -- Can the spell just cast end this proc? Yes when the proc is inferred. A proc read from its aura before
 -- combat can no longer be verified once auras are hidden: the cast ends it too. Not when Blizzard's
@@ -644,6 +761,9 @@ local function onCast(spellID)
     end
   end
 
+  if key == "pyro" and State.heat > 0 and (State.restricted or State.heatSource ~= "aura") then
+    setHeat(0, nil, "casts")
+  end
   if key == "missiles" and State.barrage.active and inferred(State.barrage) then
     setProc(State.barrage, "barrage", false)
   end
@@ -739,8 +859,9 @@ end
 
 -- Does the display have something to show? Computed once per pass (State.live), read every frame.
 local function refreshLive()
-  State.live = State.demo or State.combat or State.hostile or State.stacks > 0 or State.barrage.active
-    or State.clear.active or State.pom.active or State.eureka.active or State.power.active
+  State.live = State.demo or State.combat or State.hostile or State.stacks > 0 or State.heat > 0
+    or State.barrage.active or State.clear.active or State.pom.active or State.eureka.active
+    or State.power.active
 end
 
 -- ------------------------------------------------------------------ loop
@@ -764,6 +885,7 @@ function State.Update()
     updateBarrage(now)
     updatePom(now)
     updateBlast(now)
+    updateHeat(now)
     updateReminders(now)
     updateChecks(now)
   end
@@ -773,6 +895,7 @@ end
 
 function State.Reset()
   State.stacks, State.stacksExpire, State.stacksSource = 0, nil, "aura"
+  State.heat, State.heatExpire, State.heatSource, State.heatCastCount = 0, nil, "aura", nil
   pendingBlast, State.costCount = nil, nil
   for _, p in ipairs({ State.barrage, State.clear, State.power, State.pom, State.eureka }) do
     p.active, p.since, p.expire, p.source = false, nil, nil, nil
@@ -808,27 +931,35 @@ function State.DemoTick(now)
   State.demoStep = step
   if step == 0 then                 -- idle
     setStacks(0, nil, "demo")
+    setHeat(0, nil, "demo")
     for _, key in ipairs({ "barrage", "clear", "power", "pom", "eureka" }) do setProc(State[key], key, false) end
   elseif step >= 1 and step <= 4 then   -- four Arcane Blasts
     State.stacksDur = 9
     setStacks(step, step == 1 and now + 9 or State.stacksExpire, "demo")
     if step == 2 then
       setProc(State.clear, "clear", true, "demo", now + 15, 15, now)       -- Clearcasting
+      State.heatDur = 20
+      setHeat(1, now + 20, "demo")                                         -- Heating Up 1 stack
     elseif step == 3 then
       setProc(State.barrage, "barrage", true, "demo", now + 15, 15, now)   -- Missile Barrage, as well
+      setHeat(2, now + 20, "demo")                                         -- Heating Up 2 stacks
     elseif step == 4 then
       setProc(State.barrage, "barrage", false)                             -- spent by Arcane Missiles
       setProc(State.clear, "clear", false)                                 -- spent by Arcane Blast
       setProc(State.power, "power", true, "demo", now + 15, 15, now)       -- Arcane Power
     end
-  elseif step == 5 then             -- Eureka
+  elseif step == 5 then             -- Eureka + Heating Up 3 stacks (Pyro!)
     setProc(State.eureka, "eureka", true, "demo", now + 8, 8, now)
+    State.heatDur = 20
+    setHeat(3, now + 20, "demo")
   elseif step == 6 then             -- Presence of Mind
     setProc(State.pom, "pom", true, "demo", nil, nil, now)
-  elseif step == 7 then             -- instant Arcane Wrath
+  elseif step == 7 then             -- instant Arcane Wrath / Pyroblast
     setProc(State.pom, "pom", false)
+    setHeat(0, nil, "demo")
   elseif step == 9 then             -- end of the charge window
     setStacks(0, nil, "demo")
+    setHeat(0, nil, "demo")
     setProc(State.eureka, "eureka", false)
     setProc(State.power, "power", false)
   end

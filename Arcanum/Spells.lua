@@ -23,6 +23,8 @@ Spells.DEF = {
   pom       = { id = 12043, auras = { 12043 } },             -- Presence of Mind
   -- a cast-time spell: like the ones below, it consumes Presence of Mind
   pyro      = { id = 11366 },                                -- Pyroblast
+  heat      = { id = 400624, auras = { 400624, 400625, 48107, 48108 }, alt = { 400625, 48107, 48108 } },  -- Heating Up
+  fireblast = { id = 2136 },                                 -- Fire Blast
   -- racial buff shown while active
   eureka    = { id = 1259817, alt = { 1259813, 1259823, 1259812, 1259821 } },  -- Eureka (gnome racial, one ID per class)
   -- other spells: cast-time spells consume Presence of Mind, and some serve as cost references
@@ -243,6 +245,30 @@ function Spells.CostOf(id)
   end
   if found then return nil, "unreadable" end
   return nil, "none"
+end
+
+-- Cast time of the spell in milliseconds, as the game announces it right now (haste and procs included).
+-- Returns: cast time (number, >= 0), or nil if unreadable.
+function Spells.CastTime(key)
+  return Spells.CastTimeOf(Spells.Best(key))
+end
+
+-- The same, for a specific spell ID (a given rank).
+function Spells.CastTimeOf(id)
+  if not id then return nil end
+  if C_Spell and C_Spell.GetSpellInfo then
+    local info = S.Call(C_Spell.GetSpellInfo, id)
+    if type(info) == "table" and not S.IsTable(info) then
+      local ct = S.Num(info.castTime)
+      if ct ~= nil and ct >= 0 then return ct end
+    end
+  end
+  if GetSpellInfo then
+    local _, _, _, ct = S.Call(GetSpellInfo, id)
+    ct = S.Num(ct)
+    if ct ~= nil and ct >= 0 then return ct end
+  end
+  return nil
 end
 
 -- The mana gem conjuring spell the character knows (the best one), or nil.

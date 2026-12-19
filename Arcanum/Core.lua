@@ -8,7 +8,7 @@ local ADDON, ns = ...
 ns.L = setmetatable({}, { __index = function(_, key) return key end })
 
 local GetMeta = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
-ns.VERSION = (GetMeta and GetMeta(ADDON, "Version")) or "2.3.0"
+ns.VERSION = (GetMeta and GetMeta(ADDON, "Version")) or "2.4.0"
 
 local pcall, type, pairs, ipairs = pcall, type, pairs, ipairs
 
@@ -121,6 +121,7 @@ ns.DEFAULTS = {
   spread = 150,           -- spread: distance between the character and the zones (procs, charges, reminders)
   decor = true,           -- proc decoration: the game's rune arc, on the outer side of each icon
   showCharges = true,     -- charge crystals above the character, when there are charges
+  showHeat = true,        -- Heating Up crystals below the character, and Pyroblast icon at 3 stacks
   showProcs = true,       -- proc icons: Clearcasting on the left, Missile Barrage on the right, Arcane Power, Presence of Mind and Eureka at the top
   showReminders = true,   -- out of combat, flag what is missing: Arcane Intellect, armor, conjured water, food and mana gem
   sound = true,
@@ -138,6 +139,9 @@ local LEARN_DEFAULTS = {
   abRef = nil,     -- cost of Arcane Blast with no charge, relative to that of Frostbolt
   abStep = nil,    -- extra cost per charge, relative to that base (1.75 = +175%)
   costTracks = false,  -- does the cost really follow the charges? (checked once out of combat)
+  pyroRef = nil,   -- cast time of Pyroblast with no Heating Up stack, relative to a reference spell
+  pyroStep = nil,  -- cast time reduction per Heating Up stack (0.25 = -25%)
+  castTracks = false,  -- does Pyroblast's cast time follow Heating Up stacks? (checked once out of combat)
 }
 
 local function copyDefaults(dst, src)

@@ -26,6 +26,12 @@ ns:On("STACKS", function(n, old)
   if State.stacksSource == "cost" and State.costCount then why = string.format("cost, %.2f", State.costCount) end
   record(string.format("charges %d -> %d (%s)", old or 0, n, why))
 end)
+ns:On("HEAT", function(n, old)
+  if State.demo then return end
+  local why = tostring(State.heatSource)
+  if State.heatSource == "casttime" and State.heatCastCount then why = string.format("casttime, %.2f", State.heatCastCount) end
+  record(string.format("heat %d -> %d (%s)", old or 0, n, why))
+end)
 ns:On("PROC", function(key)
   if State.demo then return end
   local p = State[key]
@@ -123,7 +129,7 @@ function Diag.Report()
 
   add("")
   add(L["AURAS (read right now · secrecy per spell id)"])
-  for _, key in ipairs({ "blast", "barrage", "clear", "power", "pom", "eureka" }) do
+  for _, key in ipairs({ "blast", "barrage", "clear", "power", "pom", "eureka", "heat" }) do
     local def = Spells.DEF[key]
     local st, a = State.ReadAura(key)
     local detail = ""
@@ -140,6 +146,9 @@ function Diag.Report()
   add(L["  charges %d (source %s), window ends in %s s"], State.stacks, tostring(State.stacksSource),
     State.stacksExpire and show(State.stacksExpire - GetTime()) or "?")
   add(L["  charges read from the cost, last reading: %s"], State.costCount and string.format("%.2f", State.costCount) or "-")
+  add(L["  Heating Up %d (source %s), window ends in %s s"], State.heat or 0, tostring(State.heatSource),
+    State.heatExpire and show(State.heatExpire - GetTime()) or "?")
+  add(L["  Heating Up read from cast time, last reading: %s"], State.heatCastCount and string.format("%.2f", State.heatCastCount) or "-")
   for _, key in ipairs({ "barrage", "clear", "power", "pom", "eureka" }) do
     local p = State[key]
     add("  %-8s %s", key, p.active and string.format(L["active (source %s)"], tostring(p.source)) or "-")
@@ -148,7 +157,7 @@ function Diag.Report()
   for id in pairs(State.overlay) do glow[#glow + 1] = tostring(id) end
   add(L["  glowing buttons: %s"], #glow > 0 and table.concat(glow, ", ") or L["no button"])
   local icons = {}
-  for _, key in ipairs({ "barrage", "clear", "power", "pom" }) do
+  for _, key in ipairs({ "barrage", "clear", "power", "pom", "heat" }) do
     if State.cdm[key] ~= nil then icons[#icons + 1] = key .. "=" .. (State.cdm[key] and L["active"] or L["off"]) end
   end
   add(L["  Cooldown Manager (tracked buffs): %s"], #icons > 0 and table.concat(icons, ", ") or L["no proc icon found"])
@@ -164,6 +173,8 @@ function Diag.Report()
   add(L["  a later Arcane Blast extends the window: %s"], l.abRefresh == nil and L["not seen yet"] or yesno(l.abRefresh))
   add(L["  Barrage seen by glow: %s · by cost: %s · Clearcasting seen by cost: %s"],
     yesno(l.mbGlow), yesno(l.mbCost), yesno(l.ccCost))
+  add(L["  Pyroblast: base cast ratio %s, reduction per stack %s, cast time follows stacks: %s"],
+    show(l.pyroRef), show(l.pyroStep), yesno(l.castTracks))
 
   add("")
   add(L["CHECKED IN GAME (what the game lets addons read in combat)"])

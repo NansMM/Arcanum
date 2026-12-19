@@ -131,6 +131,7 @@ local function fill(parent, y)
   y = sectionTitle(parent, L["Display"], y)
   y = toggle(parent, L["Enable the HUD"], "enabled", y)
   y = toggle(parent, L["Arcane Blast charges (top)"], "showCharges", y)
+  y = toggle(parent, L["Heating Up stacks (bottom)"], "showHeat", y)
   y = toggle(parent, L["Procs and active buffs"], "showProcs", y)
   y = toggle(parent, L["Pre-combat reminders (bottom)"], "showReminders", y)
   y = toggle(parent, L["Proc decoration (rune arcs)"], "decor", y)
@@ -141,6 +142,7 @@ local function fill(parent, y)
   y = toggle(parent, L["Sound when a proc fires"], "sound", y)
   y = soundRow(parent, L["Clearcasting"], "clear", y - 2)
   y = soundRow(parent, L["Barrage"], "barrage", y)
+  y = soundRow(parent, L["Heating Up"], "heat", y)
   y = toggle(parent, L["Light wave"], "flash", y)
 
   local bw = (W - 44 - 16) / 3
@@ -323,8 +325,13 @@ Options.MakeMacro = makeMacro
 -- /arc sound barrage 3071    : play that game sound when Missile Barrage fires (or "clear": Clearcasting)
 -- /arc sound barrage voice   : have the game voice say the proc's name
 -- /arc sound barrage         : back to the default sound
-local SOUND_KEYS = { clear = "clear", clearcasting = "clear", claires = "clear", barrage = "barrage" }
-local SOUND_LABEL = { clear = "Clearcasting", barrage = "Missile Barrage" }
+local SOUND_KEYS = {
+  clear = "clear", clearcasting = "clear", claires = "clear",
+  barrage = "barrage",
+  heat = "heat", pyro = "heat", rechauffement = "heat", ["réchauffement"] = "heat",
+  echauffement = "heat", ["échauffement"] = "heat",
+}
+local SOUND_LABEL = { clear = "Clearcasting", barrage = "Missile Barrage", heat = "Heating Up" }
 
 local function soundCommand(arg)
   local a, b = arg:match("^(%S*)%s*(%S*)")

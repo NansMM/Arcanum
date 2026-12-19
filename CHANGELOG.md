@@ -1,5 +1,12 @@
 # Arcanum changelog
 
+## 2.4.0 — 2026-12-19
+
+- Heating Up stacks for Pyroblast: 1 to 3 fire crystals below the character with a duration bar and remaining seconds. At 3 stacks, the Pyroblast icon appears above the crystals with a pulsing glow, a light wave and a configurable sound (default raid warning; configurable in `/arc` and with `/arc sound heat`).
+- In combat, when auras are hidden, Heating Up stacks are read from Pyroblast's cast-time reduction relative to a reference spell (so haste cancels out and Presence of Mind is ignored), with fallbacks on Pyroblast's button glow and Blizzard's Cooldown Manager. Casting Pyroblast consumes the stacks.
+- Pre-combat reminders hide while Heating Up stacks are active so the bottom zone never overlaps.
+- New "Heating Up stacks (bottom)" toggle in the settings, and Heating Up details added to `/arc demo` and `/arc diag`.
+
 ## 2.3.0 — 2026-11-17
 
 - Times left are written as the game's buff frame writes them: whole seconds rounded down (12.7 s left shows 12). They used to be rounded up, one second more than the buff frame. This applies to the charge window, the procs, Eureka and Arcane Power.

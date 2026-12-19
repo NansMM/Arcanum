@@ -86,6 +86,25 @@ local function auraOf(name) return M.auras[name] end
 -- window (the cost read in between is still the previous one).
 M.costMod = 1
 M.costLag = 0
+M.hasteMod = 1
+M.castAware = true
+local function currentCastTime(id)
+  local sp = M.spells[id]
+  if not sp or sp.cast == nil then return nil end
+  if sp.cast == 0 then return 0 end
+  local ct = sp.cast * (M.hasteMod or 1)
+  if M.castAware then
+    if auraOf("Présence spirituelle") then return 0 end
+    if sp.name == "Explosion pyrotechnique" then
+      local a = auraOf("Échauffement")
+      if a and a.applications and a.applications > 0 then
+        local mult = 1 - 0.25 * math.min(3, a.applications)
+        ct = ct * math.max(0, mult)
+      end
+    end
+  end
+  return ct
+end
 local liveCost
 local function currentCost(id)
   local f = M.frozenCosts
@@ -117,6 +136,11 @@ end
 
 C_Spell = {}
 function C_Spell.GetSpellName(id) local sp = M.spells[id]; return sp and sp.name or nil end
+function C_Spell.GetSpellInfo(id)
+  local sp = M.spells[id]
+  if not sp then return nil end
+  return { name = sp.name, iconID = 130000 + id % 1000, castTime = currentCastTime(id), spellID = id }
+end
 function C_Spell.GetSpellSubtext(id) local sp = M.spells[id]; return sp and sp.rank and ("Rang " .. sp.rank) or "" end
 function C_Spell.GetSpellTexture(id) return M.spells[id] and (130000 + id % 1000) or nil end
 function C_Spell.GetSpellPowerCost(id)
