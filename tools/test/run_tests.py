@@ -802,7 +802,7 @@ def main():
     q.run('Mock.voices = {}; Mock.ns.Hud.CycleSound("barrage", 1)')
     check(q.ns.db.soundKit.barrage is None, "next arrow from the voice: back to the default sound")
     q.run('Mock.ns.Hud.CycleSound("barrage", -1)')
-    check(q.ns.db.soundKit.barrage == 1642, "client without a text-to-speech voice: the voice is not offered")
+    check(q.ns.db.soundKit.barrage == 3074, "client without a text-to-speech voice: the voice is not offered")
     said = q.slash("son clear voix")
     check(q.ns.db.soundKit.clear is None and said == ["ce client n'a aucune voix de synthèse installée : choix inchangé."],
           "/arc son clear voix without a voice installed: nothing changed")
@@ -1185,7 +1185,8 @@ def main():
     h.run('Mock.auras["Échauffement"].applications = 3; Mock.fire("UNIT_AURA", "player", {})')
     h.M.advance(1.0)
     check(h.S.heat == 3 and h.ns.Hud.pyroIcon.on is True, "3 stacks show Pyro icon")
-    check(len(h.sound_files()) == before_sound + 1 and h.sound_files()[-1] == "heat.ogg", "3 stacks play Heating Up sound")
+    check(len(h.sound_files()) == before_sound + 1 and h.sound_files()[-1] == "heat.ogg" and h.M.lastKit == 3077,
+          "3 stacks play Heating Up sound (Flamestrike)")
     check(h.ns.db.learn.castTracks is True and abs((h.ns.db.learn.pyroStep or 0) - 0.25) < 0.02,
           "learns cast time reduction per Heating Up stack out of combat")
     # In combat: hidden aura, inferred via cast-time ratio under haste

@@ -1,5 +1,10 @@
 # Arcanum changelog
 
+## 2.4.1 — 2026-12-19
+
+- Heating Up default sound changed from Raid Warning to Flamestrike (`3077`, with Fireball impact `1507` as fallback).
+- Added four fire sounds to the settings sound picker: Flamestrike, Fireball, Fire Nova, and Fire Ward.
+
 ## 2.4.0 — 2026-12-19
 
 - Heating Up stacks for Pyroblast: 1 to 3 fire crystals below the character with a duration bar and remaining seconds. At 3 stacks, the Pyroblast icon appears above the crystals with a pulsing glow, a light wave and a configurable sound (default raid warning; configurable in `/arc` and with `/arc sound heat`).

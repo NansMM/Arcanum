@@ -8,7 +8,7 @@ local ADDON, ns = ...
 ns.L = setmetatable({}, { __index = function(_, key) return key end })
 
 local GetMeta = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
-ns.VERSION = (GetMeta and GetMeta(ADDON, "Version")) or "2.4.0"
+ns.VERSION = (GetMeta and GetMeta(ADDON, "Version")) or "2.4.1"
 
 local pcall, type, pairs, ipairs = pcall, type, pairs, ipairs
 

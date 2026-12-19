@@ -58,7 +58,7 @@ local DECOR = { file = 449486, grey = { clear = true }, w = 2.0, h = 4.0, offset
 local PROC_SOUND = {
   barrage = { kit = 3333, alt = 3175, file = "barrage", say = "Missile Barrage" },      -- Arcane Missiles, else the minimap ping
   clear = { kit = 4874, alt = 18019, file = "clear", say = "Clearcasting" },   -- Clearcasting (the spell), else the Battle.net notification
-  heat = { kit = 8959, alt = 3175, file = "heat", say = "Heating Up" },        -- Raid warning, else the minimap ping
+  heat = { kit = 3077, alt = 1507, file = "heat", say = "Heating Up" },        -- Flamestrike, else Fireball impact
 }
 -- Game sounds offered by name in the settings. An id this client does not play is skipped.
 local SOUNDS = {
@@ -76,6 +76,10 @@ local SOUNDS = {
   { 3333, "Arcane Missiles" },
   { 3227, "Counterspell" },
   { 1642, "Arcane Intellect" },
+  { 3077, "Flamestrike" },
+  { 1507, "Fireball" },
+  { 5636, "Fire Nova" },
+  { 3074, "Fire Ward" },
 }
 
 local root, mover, fight, prep, bar, barText, heatBar, heatBarText, pyroIcon
