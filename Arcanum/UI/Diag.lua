@@ -35,7 +35,8 @@ end)
 ns:On("PROC", function(key)
   if State.demo then return end
   local p = State[key]
-  record("proc " .. key .. " (" .. tostring(type(p) == "table" and p.source or "?") .. ")")
+  local src = type(p) == "table" and p.source or (key == "heat" and State.heatSource) or "?"
+  record("proc " .. key .. " (" .. tostring(src) .. ")")
 end)
 ns:On("PROC_END", function(key) if not State.demo then record("end " .. key) end end)
 -- A channel fires one event per volley (six for Arcane Missiles): they are merged on one line, otherwise
@@ -158,7 +159,10 @@ function Diag.Report()
   add(L["  glowing buttons: %s"], #glow > 0 and table.concat(glow, ", ") or L["no button"])
   local icons = {}
   for _, key in ipairs({ "barrage", "clear", "power", "pom", "heat" }) do
-    if State.cdm[key] ~= nil then icons[#icons + 1] = key .. "=" .. (State.cdm[key] and L["active"] or L["off"]) end
+    if State.cdm[key] ~= nil then
+      local extra = (State.cdmStacks and State.cdmStacks[key]) and string.format(" (%d)", State.cdmStacks[key]) or ""
+      icons[#icons + 1] = key .. "=" .. (State.cdm[key] and L["active"] or L["off"]) .. extra
+    end
   end
   add(L["  Cooldown Manager (tracked buffs): %s"], #icons > 0 and table.concat(icons, ", ") or L["no proc icon found"])
 

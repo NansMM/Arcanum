@@ -72,6 +72,7 @@ local loadedAt = 0        -- GetTime() of the last world entry (loading screen)
 local auraEpoch = 0       -- advances when the player's auras may have changed
 local costsStale, costsAt = true, -10
 local targetStale, targetAt = true, -10
+local cdmStale = false
 
 -- Delay of the safety re-read: short when the HUD is tracking something, long when it is hidden.
 local function slack()
@@ -80,7 +81,7 @@ end
 
 local function staleAll()
   auraEpoch = auraEpoch + 1
-  costsStale, targetStale = true, true
+  costsStale, targetStale, cdmStale = true, true, true
   State.dirty = true
 end
 ns:On("SPELLS", staleAll)
@@ -277,10 +278,12 @@ local CDM_VIEWERS = { "BuffIconCooldownViewer", "BuffBarCooldownViewer" }
 local CDM_KEYS = { "barrage", "clear", "power", "pom", "heat" }
 local cdmKey = {}      -- [cooldownID] = key, or false
 local cdm = {}         -- [key] = true / false, re-read on every scan (five per second at most)
+local cdmStacks = {}   -- [key] = stack count read from the icon's Applications/Count text, if readable
 local cdmMiss = {}     -- [cooldownID] = when the icon last gave no spell id (asked again a few seconds later)
 local cdmGone = {}     -- [key] = since when the icon has said "inactive"
 local cdmSeen = {}     -- [key] = true if the icon has already shown as active (proof that it is kept up to date)
 State.cdm = cdm
+State.cdmStacks = cdmStacks
 
 local function cdmKeyFor(cooldownID, f)
   local cached = cdmKey[cooldownID]
@@ -323,6 +326,25 @@ local function cdmKeyFor(cooldownID, f)
   return found
 end
 
+local function readIconStacks(f)
+  local candidates = {
+    type(f.Applications) == "table" and f.Applications.Applications or nil,
+    f.Applications,
+    f.Count,
+  }
+  for i = 1, #candidates do
+    local fs = candidates[i]
+    if type(fs) == "table" and type(fs.GetText) == "function" then
+      local txt = S.Plain(S.Call(fs.GetText, fs))
+      if type(txt) == "string" and txt ~= "" then
+        local n = tonumber(txt)
+        if n and n >= 1 then return math.floor(n) end
+      end
+    end
+  end
+  return nil
+end
+
 local function readIcons(...)
   for i = 1, select("#", ...) do
     local f = select(i, ...)
@@ -340,7 +362,13 @@ local function readIcons(...)
           local v = f.isActive
           if not S.Is(v) and type(v) == "boolean" then active = v end
         end
-        if active ~= nil then cdm[key] = cdm[key] or active end
+        if active ~= nil then
+          cdm[key] = cdm[key] or active
+          if active == true then
+            local n = readIconStacks(f)
+            if n then cdmStacks[key] = math.max(cdmStacks[key] or 0, n) end
+          end
+        end
       end
     end
   end
@@ -348,9 +376,10 @@ end
 
 local cdmScanned = -1
 local function scanCDM(now)
-  if now - cdmScanned < 0.2 then return end
-  cdmScanned = now
-  for _, k in ipairs(CDM_KEYS) do cdm[k] = nil end
+  local minGap = cdmStale and 0.05 or 0.2
+  if now - cdmScanned < minGap then return end
+  cdmScanned, cdmStale = now, false
+  for _, k in ipairs(CDM_KEYS) do cdm[k] = nil; cdmStacks[k] = nil end
   for _, name in ipairs(CDM_VIEWERS) do
     local viewer = _G[name]
     if type(viewer) == "table" and type(viewer.GetChildren) == "function" then
@@ -700,35 +729,66 @@ local function updateHeat(now)
     if ratio and settled then l.pyroRef = ratio end
   else
     State.heatDur = dur("heat")
-    if State.heat > 0 and State.heatExpire and now >= State.heatExpire then
-      setHeat(0, nil, "timer")
-    end
     -- Out of combat, if the aura ID was not matched on this client, still learn the base ratio.
     if not State.combat and ratio and (not l.pyroRef or ratio > l.pyroRef + 0.05) then
       l.pyroRef = ratio
     end
-    if ratio and l.pyroRef and l.pyroRef > 0 and settled then
+    local castN
+    if ratio and l.pyroRef and l.pyroRef > 0 then
       local step = (l.pyroStep and l.pyroStep > 0) and l.pyroStep or 0.25
       local x = (1 - ratio / l.pyroRef) / step
       local n = math.floor(x + 0.5)
       State.heatCastCount = x
       if math.abs(x - n) < 0.2 and n >= 0 and n <= MAX_HEAT then
-        if n ~= State.heat then
-          local exp = n > State.heat and (now + dur("heat")) or (n > 0 and State.heatExpire or nil)
-          setHeat(n, exp, "casttime")
-        elseif n > 0 and State.heatExpire and now >= State.heatExpire then
-          State.heatExpire = nil
+        -- Only guard against stale pre-Pyro max stacks right after casting Pyroblast.
+        if not (now - (lastCast.pyro or -100) < 0.5 and n == MAX_HEAT) then
+          castN = n
         end
       end
     end
+    local icon = cdmSays("heat", now)
+    local iconN = cdmStacks.heat
     local glow = overlayed("pyro")
-    if glow == true and now - (lastCast.pyro or -100) > GRACE and State.heat < MAX_HEAT then
-      setHeat(MAX_HEAT, now + dur("heat"), "glow")
-    elseif glow == false and State.heat == MAX_HEAT and State.heatSource == "glow" then
-      setHeat(0, nil, "glow")
-    end
-    if cdmSays("heat", now) == false and State.heat > 0 then
-      setHeat(0, nil, "manager")
+    if now - (lastCast.pyro or -100) < 0.5 then glow = nil end
+
+    if icon == true and iconN then
+      -- 1. Cooldown Manager with readable stack count.
+      local n = math.min(MAX_HEAT, math.max(1, iconN))
+      if n ~= State.heat then
+        local exp = n > State.heat and (now + dur("heat")) or (State.heatExpire or now + dur("heat"))
+        setHeat(n, exp, "manager")
+      elseif State.heatExpire and now >= State.heatExpire then
+        State.heatExpire = nil
+      end
+    elseif castN ~= nil then
+      -- 2. Pyroblast cast-time ratio (haste cancels out).
+      if castN > 0 then
+        if castN ~= State.heat then
+          local exp = castN > State.heat and (now + dur("heat")) or (State.heatExpire or now + dur("heat"))
+          setHeat(castN, exp, "casttime")
+        elseif State.heatExpire and now >= State.heatExpire then
+          State.heatExpire = nil
+        end
+      elseif glow == true then
+        setHeat(MAX_HEAT, now + dur("heat"), "glow")
+      elseif State.heat > 0 then
+        setHeat(0, nil, "casttime")
+      end
+    else
+      -- 3. Fallback when cast time is unavailable (e.g. Presence of Mind, or ratio not learned yet).
+      if glow == true and State.heat < MAX_HEAT then
+        setHeat(MAX_HEAT, now + dur("heat"), "glow")
+      elseif icon == false and State.heat > 0 then
+        setHeat(0, nil, "manager")
+      elseif icon == true and State.heat == 0 then
+        setHeat(1, now + dur("heat"), "manager")
+      elseif State.heat > 0 and State.heatExpire and now >= State.heatExpire then
+        if icon == true then
+          State.heatExpire = nil
+        else
+          setHeat(0, nil, "timer")
+        end
+      end
     end
   end
 end
@@ -1002,7 +1062,7 @@ ns:On("START", function()
   ns:RegisterUnitEvent("UNIT_AURA", "player", function(_, unit)
     if playerOnly(unit) then
       auraEpoch = auraEpoch + 1
-      costsStale = true      -- a proc changes spell costs
+      costsStale, cdmStale = true, true      -- a proc changes spell costs and CDM icons
       State.dirty = true
     end
   end)
@@ -1012,7 +1072,7 @@ ns:On("START", function()
   local function cast(_, unit, _, spellID)
     if not playerOnly(unit) then return end
     auraEpoch = auraEpoch + 1
-    costsStale = true
+    costsStale, cdmStale = true, true
     State.dirty = true
     if not State.demo then onCast(spellID) end
   end

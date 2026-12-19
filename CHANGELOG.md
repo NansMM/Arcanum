@@ -1,5 +1,11 @@
 # Arcanum changelog
 
+## 2.4.2 — 2026-12-19
+
+- Fixed Heating Up stack detection in combat: a stale "off" reading from Blizzard's Cooldown Manager no longer wipes fresh stacks read from Pyroblast's cast time, and stack updates (such as Pyroblast followed immediately by Fire Blast) are no longer delayed by 0.7 s.
+- Heating Up now reads stack counts directly from Blizzard's Cooldown Manager icons when readable in plain, falling back seamlessly to Pyroblast's cast-time ratio, and refreshes at 3 stacks no longer flicker when the initial 20 s timer elapses.
+- `/arc diag` now logs the real source of Heating Up procs and shows Cooldown Manager stack counts when available.
+
 ## 2.4.1 — 2026-12-19
 
 - Heating Up default sound changed from Raid Warning to Flamestrike (`3077`, with Fireball impact `1507` as fallback).

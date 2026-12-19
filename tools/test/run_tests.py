@@ -1203,7 +1203,7 @@ def main():
     h.run('Mock.fire("UNIT_AURA", "player", {})')
     h.M.advance(1.0)
     check(h.S.heat == 2, "in combat: Presence of Mind (0 ms cast) keeps Heating Up stacks")
-    h.run('Mock.auras["Présence spirituelle"] = nil')
+    h.run('Mock.auras["Présence spirituelle"] = nil; Mock.auras["Échauffement"] = nil')
     h.cast(11366)
     check(h.S.heat == 0, "casting Pyroblast consumes Heating Up stacks")
     # Glow fallback at 3 stacks
@@ -1215,6 +1215,58 @@ def main():
     check(h.ns.db.soundKit.heat == 8959 and len(said) == 1, "/arc sound heat 8959 sets Heating Up sound")
     report = h.ns.Diag.Report()
     check("Réchauffement" in report and "Explosion pyrotechnique" in report, "/arc diag includes Heating Up and Pyroblast")
+    # Regression: stale CDM false must not wipe fresh casttime stacks
+    h.run('Mock.overlays[11366] = nil; Mock.fire("SPELL_ACTIVATION_OVERLAY_GLOW_HIDE", 11366)')
+    h.run('''
+      C_CooldownViewer = {
+        GetCooldownViewerCooldownInfo = function(id)
+          if id == 7001 then return { spellID = 400624 } end
+          return nil
+        end
+      }
+      local heatIcon = {
+        cooldownID = 7001,
+        active = true,
+        stackText = nil,
+        IsActive = function(self) return self.active end,
+        Applications = { Applications = { GetText = function(self) return self._owner.stackText end } },
+      }
+      heatIcon.Applications.Applications._owner = heatIcon
+      BuffIconCooldownViewer = { GetChildren = function() return heatIcon end }
+      Mock.heatIcon = heatIcon
+    ''')
+    h.run('Mock.auras["Échauffement"] = { spellId = 400624, applications = 1, duration = 20, expirationTime = Mock.now + 20 }')
+    h.M.advance(0.4)   # cdmSeen.heat = true
+    h.run('Mock.heatIcon.active = false')
+    h.M.advance(0.8)   # cdmGone >= 0.5 -> cdmSays("heat") == false
+    h.run('Mock.fire("UNIT_AURA", "player", {})')
+    h.M.advance(0.2)
+    check(h.S.heat == 1 and h.S.heatSource == "casttime", "stale CDM false does not wipe fresh casttime stacks")
+    # Regression: CDM icon with readable Applications text sets exact stack count
+    h.run('Mock.heatIcon.active = true; Mock.heatIcon.stackText = "3"; Mock.fire("UNIT_AURA", "player", {})')
+    h.M.advance(0.2)
+    check(h.S.heat == 3 and h.S.heatSource == "manager", "CDM icon with readable Applications sets exact Heating Up stacks")
+    check("heat=actif (3)" in h.ns.Diag.Report(), "/arc diag shows CDM stack count for Heating Up")
+    # Regression: secret Applications text falls back cleanly to casttime without error
+    h.run('Mock.heatIcon.stackText = Mock.secret("2"); Mock.auras["Échauffement"].applications = 2; Mock.fire("UNIT_AURA", "player", {})')
+    h.M.advance(0.2)
+    check(h.S.heat == 2 and h.S.heatSource == "casttime", "secret CDM Applications falls back cleanly to casttime")
+    # Regression: timer expiry while casttime still reads 3 keeps heat == 3 without dropping to 0
+    h.run('Mock.heatIcon.active = false; Mock.auras["Échauffement"].applications = 3; Mock.fire("UNIT_AURA", "player", {})')
+    h.M.advance(0.2)
+    before_sound = len(h.sound_files())
+    h.M.advance(21.0)
+    check(h.S.heat == 3 and h.S.heatExpire is None and len(h.sound_files()) == before_sound,
+          "timer expiry while casttime still reads 3 keeps Heating Up without flicker or duplicate sound")
+    # Regression: Pyro -> immediate Fire Blast (2 stacks) transitions 3 -> 0 -> 2 without 0.7 s delay
+    h.run('Mock.auras["Échauffement"] = nil')
+    h.cast(11366, wait=0.05)
+    check(h.S.heat == 0, "Pyroblast immediately clears Heating Up")
+    h.run('Mock.auras["Échauffement"] = { spellId = 400624, applications = 2, duration = 20, expirationTime = Mock.now + 20 }; Mock.fire("UNIT_AURA", "player", {})')
+    h.M.advance(0.2)
+    check(h.S.heat == 2 and h.S.heatSource == "casttime", "Pyro -> immediate Fire Blast updates to 2 stacks without 0.7 s lockout")
+    # Cleanup CDM test globals
+    h.run('C_CooldownViewer = nil; BuffIconCooldownViewer = nil; Mock.heatIcon = nil')
     no_errors(h, "Heating Up")
 
     print("Translations: every string has its French version")
