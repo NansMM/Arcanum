@@ -88,7 +88,20 @@ M.costMod = 1
 M.costLag = 0
 M.hasteMod = 1
 M.castAware = true
+local liveCastTime
 local function currentCastTime(id)
+  local f = M.frozenCasts
+  if f and M.now < f.untilT then return f.casts[id] end
+  return liveCastTime(id)
+end
+local function freezeCasts(lag)
+  if (lag or 0) <= 0 then return end
+  local casts = {}
+  for id in pairs(M.spells) do casts[id] = liveCastTime(id) end
+  M.frozenCasts = { untilT = M.now + lag, casts = casts }
+end
+M.freezeCasts = freezeCasts
+liveCastTime = function(id)
   local sp = M.spells[id]
   if not sp or sp.cast == nil then return nil end
   if sp.cast == 0 then return 0 end

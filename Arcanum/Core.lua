@@ -8,7 +8,7 @@ local ADDON, ns = ...
 ns.L = setmetatable({}, { __index = function(_, key) return key end })
 
 local GetMeta = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
-ns.VERSION = (GetMeta and GetMeta(ADDON, "Version")) or "2.4.2"
+ns.VERSION = (GetMeta and GetMeta(ADDON, "Version")) or "2.4.3"
 
 local pcall, type, pairs, ipairs = pcall, type, pairs, ipairs
 
@@ -140,6 +140,7 @@ local LEARN_DEFAULTS = {
   abStep = nil,    -- extra cost per charge, relative to that base (1.75 = +175%)
   costTracks = false,  -- does the cost really follow the charges? (checked once out of combat)
   pyroRef = nil,   -- cast time of Pyroblast with no Heating Up stack, relative to a reference spell
+  pyroRefKey = nil,  -- which reference spell pyroRef was measured against
   pyroStep = nil,  -- cast time reduction per Heating Up stack (0.25 = -25%)
   castTracks = false,  -- does Pyroblast's cast time follow Heating Up stacks? (checked once out of combat)
 }
@@ -175,6 +176,11 @@ function ns.InitDB()
     if value == "voix" then db.soundKit[key] = "voice" end   -- 2.0: values saved in English
   end
   if saved < 5 then db.point = { "CENTER", "CENTER", 0, 0 } end   -- 1.0: the HUD is re-centered on the character
+  if saved < 9 then
+    -- 2.4.3: pyroRef/pyroStep could be learned from a lagged cast time right after Heating Up changed out of combat:
+    -- drop them so they are learned again cleanly.
+    db.learn.pyroRef, db.learn.pyroRefKey, db.learn.pyroStep, db.learn.castTracks = nil, nil, nil, false
+  end
   if saved < 8 then
     -- 2.2.1: whether a later Arcane Blast extends the window could be learned wrong after a fight in 2.2.0
     -- (the charge timer then ran too long): learned again.
@@ -200,7 +206,7 @@ function ns.InitDB()
     db.decor = true
   end
   if type(db.spread) ~= "number" or db.spread < 80 or db.spread > 320 then db.spread = 150 end
-  db.version = 8
+  db.version = 9
   ns.db = db
   return db
 end

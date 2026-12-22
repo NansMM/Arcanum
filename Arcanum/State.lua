@@ -694,7 +694,7 @@ local function pyroRatio()
   if not (ct and ct > 0) then return nil end   -- (0: Presence of Mind, says nothing)
   for _, key in ipairs(HEAT_REFS) do
     local r = castTime[key]
-    if r and r > 0 then return ct / r end
+    if r and r > 0 then return ct / r, key end
   end
   return nil
 end
@@ -707,8 +707,7 @@ local function updateHeat(now)
   if State.heat == 0 and not Spells.Known("pyro") then return end
   local l = learn()
   local st, a = readAura("heat")
-  local ratio = pyroRatio()
-  local settled = heatSettled()
+  local ratio, refKey = pyroRatio()
   if st == "up" then
     local n = S.Num(a.applications) or 1
     if n < 1 then n = 1 end
@@ -717,7 +716,7 @@ local function updateHeat(now)
     State.heatDur = dur("heat")
     if duration and duration > 0 then State.heatDur = duration end
     setHeat(n, expire, "aura")
-    if ratio and l.pyroRef and l.pyroRef > 0 and settled then
+    if ratio and l.pyroRef and l.pyroRef > 0 and (not l.pyroRefKey or l.pyroRefKey == refKey) and heatSettled() then
       local red = 1 - ratio / l.pyroRef
       if red >= 0.15 then
         l.castTracks = true
@@ -726,15 +725,19 @@ local function updateHeat(now)
     end
   elseif st == "down" then
     setHeat(0, nil, "aura")
-    if ratio and settled then l.pyroRef = ratio end
+    if ratio and heatSettled() then
+      l.pyroRef = ratio
+      l.pyroRefKey = refKey
+    end
   else
     State.heatDur = dur("heat")
     -- Out of combat, if the aura ID was not matched on this client, still learn the base ratio.
-    if not State.combat and ratio and (not l.pyroRef or ratio > l.pyroRef + 0.05) then
+    if not State.combat and ratio and (not l.pyroRef or (l.pyroRefKey == refKey and ratio > l.pyroRef + 0.05)) then
       l.pyroRef = ratio
+      l.pyroRefKey = refKey
     end
     local castN
-    if ratio and l.pyroRef and l.pyroRef > 0 then
+    if ratio and l.pyroRef and l.pyroRef > 0 and (not l.pyroRefKey or l.pyroRefKey == refKey) then
       local step = (l.pyroStep and l.pyroStep > 0) and l.pyroStep or 0.25
       local x = (1 - ratio / l.pyroRef) / step
       local n = math.floor(x + 0.5)
@@ -749,7 +752,10 @@ local function updateHeat(now)
     local icon = cdmSays("heat", now)
     local iconN = cdmStacks.heat
     local glow = overlayed("pyro")
-    if now - (lastCast.pyro or -100) < 0.5 then glow = nil end
+    if now - (lastCast.pyro or -100) < 0.5 then
+      glow = nil
+      if iconN == MAX_HEAT then iconN = nil end
+    end
 
     if icon == true and iconN then
       -- 1. Cooldown Manager with readable stack count.

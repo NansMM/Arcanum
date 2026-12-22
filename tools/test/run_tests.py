@@ -452,7 +452,7 @@ def main():
 
     old = Game(pre='ArcanumDB = { version = 6, learn = { abBase = 500, abStep = 0.5, costTracks = true, abWindow = 18 } }')
     l = old.ns.db.learn
-    check(l.abBase is None and l.abStep is None and not l.costTracks and l.abWindow == 18 and old.ns.db.version == 8,
+    check(l.abBase is None and l.abStep is None and not l.costTracks and l.abWindow == 18 and old.ns.db.version == 9,
           "upgrade to 2.2: costs learned the old way are dropped (learned again), the window is kept")
 
     c7 = Game()   # charges before the pull; in combat the window ends and opens again
@@ -477,7 +477,7 @@ def main():
     no_errors(c7, "window across a fight")
 
     wrong = Game(pre='ArcanumDB = { version = 7, learn = { abRefresh = true, abWindow = 18 } }')
-    check(wrong.ns.db.learn.abRefresh is None and wrong.ns.db.version == 8,
+    check(wrong.ns.db.learn.abRefresh is None and wrong.ns.db.version == 9,
           "upgrade to 2.2.1: whether the window is extended is learned again (2.2.0 could learn it wrong)")
 
     print("Presence of Mind spent by the spell that starts the fight")
@@ -772,7 +772,7 @@ def main():
           "the settings of the old ring and of the advice are forgotten, the others kept")
     old = Game(pre='ArcanumDB = { version = 2, wrathStacks = 3, thrifty = true }')
     check(old.ns.db.wrathStacks is None and old.ns.db.thrifty is None and old.ns.db.targetStacks is None
-          and old.ns.db.version == 8, "settings from a 0.x: the advice thresholds are dropped, nothing takes their place")
+          and old.ns.db.version == 9, "settings from a 0.x: the advice thresholds are dropped, nothing takes their place")
     m3 = Game(pre='ArcanumDB = { version = 5, soundKit = { barrage = "voix" }, targetStacks = 3, burstOne = true, '
                   'fillerRank = "max", cutForClear = true, openWrath = true, adviseBurst = false, anticipate = true, '
                   'learn = { cd = { power = 180 } } }')
@@ -783,7 +783,7 @@ def main():
                                           "adviseBurst", "anticipate")),
           "upgrade to 2.0: the settings of the advice engine are deleted")
     check(db.learn.cd is None, "upgrade to 2.0: the learned cooldowns are deleted")
-    check(db.version == 8, "upgrade to 2.0: the saved variables are at the current version (8)")
+    check(db.version == 9, "upgrade to 2.0: the saved variables are at the current version (9)")
     for game in (m, m2, old, m3):
         game.M.advance(1.0)
     no_errors(m, "settings upgrade from 0.12")
@@ -1183,7 +1183,7 @@ def main():
     check(h.S.heat == 2 and not h.ns.Hud.pyroIcon.IsShown(h.ns.Hud.pyroIcon), "2 stacks keep Pyro icon hidden")
     before_sound = len(h.sound_files())
     h.run('Mock.auras["Échauffement"].applications = 3; Mock.fire("UNIT_AURA", "player", {})')
-    h.M.advance(1.0)
+    h.M.advance(1.3)
     check(h.S.heat == 3 and h.ns.Hud.pyroIcon.on is True, "3 stacks show Pyro icon")
     check(len(h.sound_files()) == before_sound + 1 and h.sound_files()[-1] == "heat.ogg" and h.M.lastKit == 3077,
           "3 stacks play Heating Up sound (Flamestrike)")
@@ -1265,9 +1265,51 @@ def main():
     h.run('Mock.auras["Échauffement"] = { spellId = 400624, applications = 2, duration = 20, expirationTime = Mock.now + 20 }; Mock.fire("UNIT_AURA", "player", {})')
     h.M.advance(0.2)
     check(h.S.heat == 2 and h.S.heatSource == "casttime", "Pyro -> immediate Fire Blast updates to 2 stacks without 0.7 s lockout")
+    # Regression: stale CDM 3-stack icon right after Pyroblast does not bounce Heating Up back to 3
+    h.M.advance(0.4)   # past the previous Pyroblast's 0.5 s guard
+    h.run('Mock.auras["Échauffement"] = { spellId = 400624, applications = 3, duration = 20, expirationTime = Mock.now + 20 }')
+    h.run('Mock.heatIcon.active = true; Mock.heatIcon.stackText = "3"; Mock.fire("UNIT_AURA", "player", {})')
+    h.M.advance(0.2)
+    check(h.S.heat == 3, "3 stacks active before Pyroblast")
+    h.run('Mock.auras["Échauffement"] = nil')
+    h.cast(11366, wait=0.2)
+    check(h.S.heat == 0, "stale CDM 3-stack icon right after Pyroblast does not bounce Heating Up back to 3")
+    # Regression: reference spell becoming instant (0 ms) does not compare Pyro against another reference spell
+    h.run('Mock.heatIcon.active = false; Mock.auras["Échauffement"] = { spellId = 400624, applications = 1, duration = 20, expirationTime = Mock.now + 20 }')
+    h.run('Mock.fire("UNIT_AURA", "player", {})')
+    h.M.advance(0.2)
+    check(h.S.heat == 1, "1 stack read against Fireball")
+    h.run('Mock.spells[8400].savedCast = Mock.spells[8400].cast; Mock.spells[8400].cast = 0; Mock.spells[8406].savedCast = Mock.spells[8406].cast; Mock.spells[8406].cast = 1500')
+    h.run('Mock.fire("UNIT_AURA", "player", {})')
+    h.M.advance(0.2)
+    check(h.S.heat == 1, "Fireball instant (0 ms) does not compare Pyro against Frostbolt with Fireball's ratio")
+    h.run('Mock.spells[8400].cast = Mock.spells[8400].savedCast; Mock.spells[8406].cast = Mock.spells[8406].savedCast')
     # Cleanup CDM test globals
     h.run('C_CooldownViewer = nil; BuffIconCooldownViewer = nil; Mock.heatIcon = nil')
     no_errors(h, "Heating Up")
+
+    # Regression: lagged cast time out of combat must not corrupt pyroStep or pyroRef
+    hl = Game(pre='Mock.spells[11366].known = true')
+    hl.buffed()
+    hl.M.advance(1.2)
+    ref0 = hl.ns.db.learn.pyroRef
+    hl.run('Mock.auras["Échauffement"] = { spellId = 400624, applications = 1, duration = 20, expirationTime = Mock.now + 20 }; Mock.fire("UNIT_AURA", "player", {})')
+    hl.M.advance(1.3)
+    check(abs((hl.ns.db.learn.pyroStep or 0) - 0.25) < 0.01, "Heating Up step learned once cast time has settled")
+    hl.run('Mock.freezeCasts(0.4); Mock.auras["Échauffement"].applications = 2; Mock.fire("UNIT_AURA", "player", {})')
+    hl.M.advance(0.15)
+    check(abs((hl.ns.db.learn.pyroStep or 0) - 0.25) < 0.01, "lagged cast time on 1 -> 2 out of combat does not halve pyroStep")
+    hl.M.advance(1.2)
+    check(abs((hl.ns.db.learn.pyroStep or 0) - 0.25) < 0.01, "after settling at 2 stacks, pyroStep stays 0.25")
+    hl.run('Mock.freezeCasts(0.4); Mock.auras["Échauffement"] = nil; Mock.fire("UNIT_AURA", "player", {})')
+    hl.M.advance(0.15)
+    check(abs(hl.ns.db.learn.pyroRef - ref0) < 0.01, "lagged cast time on 2 -> 0 expiry out of combat does not corrupt pyroRef")
+    no_errors(hl, "Heating Up cast-time lag")
+
+    wrong_heat = Game(pre='ArcanumDB = { version = 8, learn = { pyroRef = 1.0, pyroStep = 0.125, castTracks = true } }')
+    check(wrong_heat.ns.db.learn.pyroRef is None and wrong_heat.ns.db.learn.pyroStep is None
+          and wrong_heat.ns.db.learn.castTracks is False and wrong_heat.ns.db.version == 9,
+          "upgrade to 2.4.3: pyroRef and pyroStep learned before the lag fix are dropped")
 
     print("Translations: every string has its French version")
     used, unknown = locale_keys_used()

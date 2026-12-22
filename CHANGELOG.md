@@ -1,5 +1,11 @@
 # Arcanum changelog
 
+## 2.4.3 — 2026-12-22
+
+- Fixed Heating Up stack count drifting in combat: Pyroblast's base cast ratio and per-stack reduction are now learned only after the announced cast time has settled out of combat, and values learned by earlier versions are dropped so they are re-learned cleanly.
+- Pyroblast's cast-time ratio now tracks which reference spell it was measured against, so an instant reference spell (0 ms) cannot compare Pyroblast against a different spell's ratio.
+- A stale 3-stack Cooldown Manager icon right after casting Pyroblast no longer bounces Heating Up back to 3 stacks.
+
 ## 2.4.2 — 2026-12-19
 
 - Fixed Heating Up stack detection in combat: a stale "off" reading from Blizzard's Cooldown Manager no longer wipes fresh stacks read from Pyroblast's cast time, and stack updates (such as Pyroblast followed immediately by Fire Blast) are no longer delayed by 0.7 s.
