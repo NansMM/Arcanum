@@ -114,3 +114,10 @@ end
 function UI.MixTo(a, r, g, b, t)
   return a[1] + (r - a[1]) * t, a[2] + (g - a[2]) * t, a[3] + (b - a[3]) * t
 end
+
+-- Time left as the game's buff frame writes it, so that both agree: whole seconds rounded down (12.7 s
+-- left: 12), minutes rounded up from one minute on.
+function UI.GameTime(left)
+  if left >= 60 then return math.ceil(left / 60), "m" end
+  return math.max(0, math.floor(left)), "s"
+end

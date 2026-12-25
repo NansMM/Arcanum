@@ -8,7 +8,7 @@ local ADDON, ns = ...
 ns.L = setmetatable({}, { __index = function(_, key) return key end })
 
 local GetMeta = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
-ns.VERSION = (GetMeta and GetMeta(ADDON, "Version")) or "2.4.3"
+ns.VERSION = (GetMeta and GetMeta(ADDON, "Version")) or "2.5.0"
 
 local pcall, type, pairs, ipairs = pcall, type, pairs, ipairs
 
@@ -119,19 +119,26 @@ ns.DEFAULTS = {
   scale = 1.0,
   point = { "CENTER", "CENTER", 0, 0 },      -- anchor, screen anchor, x, y: the HUD is centered on the character
   spread = 150,           -- spread: distance between the character and the zones (procs, charges, reminders)
-  decor = true,           -- proc decoration: the game's rune arc, on the outer side of each icon
-  showCharges = true,     -- charge crystals above the character, when there are charges
-  showHeat = true,        -- Heating Up crystals below the character, and Pyroblast icon at 3 stacks
-  showProcs = true,       -- proc icons: Clearcasting on the left, Missile Barrage on the right, Arcane Power, Presence of Mind and Eureka at the top
-  showReminders = true,   -- out of combat, flag what is missing: Arcane Intellect, armor, conjured water, food and mana gem
-  sound = true,
-  soundKit = {},          -- game sounds chosen in place of the original ones: [clear|barrage] = ID, or "voice"
-  flash = true,           -- light wave when a proc arrives: an echo of the rune arc (a ring, without decoration)
+  sound = true,           -- the sounds, all of them
+  soundKit = {},          -- sounds chosen in place of the original ones: [clear|barrage|heat] = ID, "voice" or "none"
+  -- Each zone of the HUD has its own settings. show: shown at all; form: "arc" (the rune arc is the timer),
+  -- "icon" (the spell's icon) or "both"; wave: light wave when it arrives; size: 1 = the size of the HUD.
+  zones = {
+    clear = { show = true, form = "arc", wave = true, size = 1 },      -- Clearcasting, on the left
+    barrage = { show = true, form = "arc", wave = true, size = 1 },    -- Missile Barrage, on the right
+    heat = { show = true, form = "arc", wave = true, size = 1 },       -- Heating Up, below the character
+    charges = { show = true, bar = true, size = 1 },                   -- Arcane Blast charges, above; bar: their 18 seconds
+    buffs = { pom = true, eureka = true, power = true, wave = true, size = 1 },   -- active buffs, above the charges
+    remind = { intellect = true, armor = true, water = true, food = true, gem = true, size = 1 },   -- before combat
+  },
 }
+ns.FORMS = { "arc", "both", "icon" }
 
--- Settings from previous versions, which no longer exist (next-spell advice, burst, old decorations).
+-- Settings from previous versions, which no longer exist (next-spell advice, burst, old decorations; since 2.5,
+-- what is shown is set zone by zone).
 local RETIRED = { "wrathStacks", "thrifty", "spin", "showNext", "showMana", "showCooldowns", "soonSeconds", "chargeArt",
-  "burstRemind", "showIdle", "idleAlpha", "fillerRank", "burstOne", "cutForClear", "openWrath", "adviseBurst", "anticipate", "targetStacks" }
+  "burstRemind", "showIdle", "idleAlpha", "fillerRank", "burstOne", "cutForClear", "openWrath", "adviseBurst", "anticipate", "targetStacks",
+  "decor", "flash", "showCharges", "showHeat", "showProcs", "showReminders" }
 
 -- What the addon learns in game when data is readable (out of combat): real durations and costs.
 local LEARN_DEFAULTS = {
@@ -150,7 +157,7 @@ local function copyDefaults(dst, src)
     if dst[k] == nil then
       if type(v) == "table" then
         local t = {}
-        for i, x in pairs(v) do t[i] = x end
+        copyDefaults(t, v)
         dst[k] = t
       else
         dst[k] = v
@@ -159,14 +166,51 @@ local function copyDefaults(dst, src)
   end
 end
 
+-- Zone settings: missing ones filled in, unreadable ones put back to their default.
+local function checkZones(db)
+  if type(db.zones) ~= "table" then db.zones = {} end
+  for key, def in pairs(ns.DEFAULTS.zones) do
+    if type(db.zones[key]) ~= "table" then db.zones[key] = {} end
+    local z = db.zones[key]
+    copyDefaults(z, def)
+    if type(z.size) ~= "number" or z.size < 0.6 or z.size > 1.8 then z.size = 1 end
+    if def.form and z.form ~= "arc" and z.form ~= "both" and z.form ~= "icon" then z.form = def.form end
+  end
+end
+
+-- 2.5: from settings for the whole HUD to settings per zone. What was hidden stays hidden. A player who had
+-- hidden the rune arcs keeps the icons.
+local function splitZones(db)
+  local z = db.zones
+  if db.decor == false or db.decor == "aucun" then   -- ("aucun", none: the decoration's name before 1.4)
+    z.clear.form, z.barrage.form, z.heat.form = "icon", "icon", "icon"
+  end
+  if db.flash == false then
+    z.clear.wave, z.barrage.wave, z.heat.wave, z.buffs.wave = false, false, false, false
+  end
+  if db.showCharges == false then z.charges.show = false end
+  if db.showHeat == false then z.heat.show = false end
+  if db.showProcs == false then
+    z.clear.show, z.barrage.show = false, false
+    z.buffs.pom, z.buffs.eureka, z.buffs.power = false, false, false
+  end
+  if db.showReminders == false then
+    for key, v in pairs(z.remind) do
+      if v == true then z.remind[key] = false end
+    end
+  end
+end
+
 function ns.InitDB()
   if type(ArcanumDB) ~= "table" then ArcanumDB = {} end
   local db = ArcanumDB
+  checkZones(db)
   copyDefaults(db, ns.DEFAULTS)
   if type(db.learn) ~= "table" then db.learn = {} end
   copyDefaults(db.learn, LEARN_DEFAULTS)
   if type(db.point) ~= "table" or #db.point < 4 then db.point = { "CENTER", "CENTER", 0, 0 } end
   local saved = db.version or 1   -- version of the saved settings, before upgrade
+  if saved < 10 then splitZones(db) end
   for _, key in ipairs(RETIRED) do db[key] = nil end
   db.learn.cd = nil
   if type(db.learn.dur) == "table" then db.learn.dur.blast = nil end   -- replaced by abWindow (18 s window)
@@ -200,13 +244,8 @@ function ns.InitDB()
       db.learn.checks.burstGap, db.learn.checks.pomChannel = nil, nil
     end
   end
-  if db.decor == "aucun" then   -- 1.4: a single decoration, shown or not (before: a decoration name)
-    db.decor = false
-  elseif type(db.decor) ~= "boolean" then
-    db.decor = true
-  end
   if type(db.spread) ~= "number" or db.spread < 80 or db.spread > 320 then db.spread = 150 end
-  db.version = 9
+  db.version = 10
   ns.db = db
   return db
 end
@@ -221,6 +260,13 @@ function ns.Set(key, value)
   if not ns.db then return end
   ns.db[key] = value
   ns:Fire("SETTINGS", key)
+end
+
+-- The same, for a setting of one zone of the HUD.
+function ns.SetZone(zone, key, value)
+  if not ns.db then return end
+  ns.db.zones[zone][key] = value
+  ns:Fire("SETTINGS", key, zone)
 end
 
 -- ------------------------------------------------------------------ misc

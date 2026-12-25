@@ -15,6 +15,7 @@ local M = {
   class = "MAGE", level = 60,
   mana = 5000,
   costAware = true,  -- does the announced cost follow charges and procs?
+  frames = {},       -- every frame created
   chat = {},         -- every line the addon prints to the chat window
 }
 Mock = M
@@ -348,6 +349,14 @@ function Region:Show() self._shown = true end
 function Region:Hide() self._shown = false end
 function Region:SetShown(v) self._shown = v and true or false end
 function Region:IsShown() return self._shown ~= false end
+function Region:IsVisible()   -- shown, and everything it sits in as well
+  local r = self
+  while r do
+    if rawget(r, "_shown") == false then return false end
+    r = rawget(r, "_parent")
+  end
+  return true
+end
 function Region:SetAlpha(a) numOrSecret(a, "alpha"); self._alpha = a end
 function Region:GetAlpha() return self._alpha or 1 end
 function Region:GetParent() return self._parent end
@@ -379,6 +388,7 @@ local Font = class(Region)
 function Font:SetFont(path, size, flags)
   if type(path) ~= "string" then error("invalid font", 2) end
   num(size, "size")
+  self._size = size
   if flags ~= nil and type(flags) ~= "string" then error("invalid font flags", 2) end
 end
 function Font:SetText(t)
@@ -481,6 +491,7 @@ function CreateFrame(kind, name, parent, template)
   if template ~= nil and template ~= "CooldownFrameTemplate" then error("unknown template: " .. tostring(template), 2) end
   local f = region(kind, parent, methods)
   rawset(f, "_scripts", {})
+  M.frames[f] = true
   if name then
     _G[name] = f
     M.named = M.named or {}
@@ -503,6 +514,10 @@ for _, e in ipairs({
 }) do M.knownEvents[e] = true end
 
 -- ------------------------------------------------------------------ Cooldown Manager
+-- (the game's own names for its menus, as in a French client)
+OPTIONS, ADVANCED_OPTIONS_LABEL, ENABLE_COOLDOWN_VIEWER = "Options", "Avancées", "Activer le gestionnaire de temps de recharge"
+HUD_EDIT_MODE_MENU, HUD_EDIT_MODE_SYSTEM_TRACKED_BUFFS = "Mode Édition", "Bonus suivis"
+HUD_EDIT_MODE_SETTING_COOLDOWN_VIEWER_VISIBLE_SETTING, SLASH_COOLDOWNMANAGER1 = "Visibilité", "/cdm"
 -- Blizzard's "Tracked Buffs" icons: they answer IsActive() in plain values, even in combat.
 C_CooldownViewer = {}
 function C_CooldownViewer.GetCooldownViewerCooldownInfo(cooldownID)
@@ -525,8 +540,112 @@ function M.trackBuff(cooldownID, spellID, auraName)
   }
 end
 
+-- The whole manager, as Blizzard's code runs it (Blizzard_CooldownViewer, 1.60.1): its icons are kept up to date by
+-- UNIT_AURA as long as it is on screen, and it calls their methods in this order: removed (alert, then refresh),
+-- updated, added (refresh, then alert). While it is hidden, nothing moves. A full update makes the icons again,
+-- in another order, without calling anything.
+-- M.manager(icons): icons = { { cooldownID, spellID, aura name }, … }, the ones it tracks.
+--   M.managerLast: the addon hears UNIT_AURA before the manager does; M.managerTwice: the player targets themselves;
+--   M.managerDeaf: the methods are never called (a client where this does not work).
+function hooksecurefunc(t, name, fn)
+  local original = t[name]
+  if type(original) ~= "function" then error("hooksecurefunc: no function " .. tostring(name), 2) end
+  M.hooks = (M.hooks or 0) + 1
+  t[name] = function(...)
+    original(...)
+    fn(...)
+  end
+end
+local manager
+local function snapshot(name)
+  local a = M.auras[name]
+  return a and { a.applications, a.expirationTime, a.instance } or nil
+end
+local function makeIcon()
+  local item = {}
+  -- an addon that writes in Blizzard's icons would break them: any new field is refused
+  local fields = { cooldownID = true, isActive = true, spell = true, aura = true }
+  setmetatable(item, { __newindex = function(t, k, v)
+    if not fields[k] then error("an icon of the manager was written to: " .. tostring(k), 2) end
+    rawset(t, k, v)
+  end })
+  for _, m in ipairs({ "TriggerAuraAppliedAlert", "TriggerAuraRemovedAlert" }) do rawset(item, m, function() end) end
+  rawset(item, "RefreshData", function(self) self.isActive = self.aura ~= nil and M.auras[self.aura] ~= nil end)
+  rawset(item, "OnUnitAuraUpdatedEvent", function(self) self:RefreshData() end)
+  rawset(item, "OnUnitAuraRemovedEvent", function(self) self:RefreshData() end)
+  rawset(item, "IsActive", function(self) return self.isActive end)
+  return item
+end
+local function layoutManager(turn)
+  local n = #manager.icons
+  for i, item in ipairs(manager.items) do
+    local def = manager.icons[(i - 1 + (turn or 0)) % n + 1]
+    item.cooldownID, item.aura = def[1], def[3]
+    item:RefreshData()
+    manager.known[def[3]] = snapshot(def[3])
+  end
+end
+function M.manager(icons)
+  C_CooldownViewer.IsCooldownViewerAvailable = function() return true, "" end
+  C_CooldownViewer.GetCooldownViewerCategorySet = function(category, unlearned)
+    local ids = {}
+    if category == 2 then for _, id in ipairs(M.managerIDs or { 199184, 199270, 199273, 199342 }) do ids[#ids + 1] = id end end
+    return ids
+  end
+  C_CVar = { GetCVarBool = function(name) if name == "cooldownViewerEnabled" then return M.managerOn ~= false end end }
+  M.cdmSpells = { [199184] = 400624, [199270] = 11213, [199273] = 400588, [199342] = 400573, [199233] = 12043, [199234] = 12042 }
+  manager = { icons = icons, items = {}, known = {}, shown = true, turn = 0 }
+  for i = 1, #icons do manager.items[i] = makeIcon() end
+  local viewer = { visibleSetting = 0 }
+  function viewer:GetChildren() return unpack(manager.items) end
+  function viewer:IsVisible() return manager.shown end
+  BuffIconCooldownViewer = viewer
+  layoutManager()
+end
+M.MAGE_ICONS = { { 199184, 400624, "Échauffement" }, { 199270, 11213, "Idées claires" },
+  { 199273, 400588, "Barrage de projectiles" }, { 199342, 400573, "Déflagration des Arcanes" } }
+function M.showManager(on)
+  manager.shown = on
+  if on then layoutManager() end
+end
+function M.rebuildManager()   -- a full update (isFullUpdate): the icons change places
+  manager.turn = manager.turn + 1
+  layoutManager(manager.turn)
+end
+local function managerHears()
+  if not (manager and manager.shown) then return end
+  local gone, changed, new = {}, {}, {}
+  for _, item in ipairs(manager.items) do
+    local was, is = manager.known[item.aura], snapshot(item.aura)
+    if was and (not is or is[3] ~= was[3]) then gone[#gone + 1] = item end
+    if is and (not was or is[3] ~= was[3]) then new[#new + 1] = item end
+    if was and is and is[3] == was[3] and (is[1] ~= was[1] or is[2] ~= was[2]) then changed[#changed + 1] = item end
+  end
+  for _, item in ipairs(manager.items) do manager.known[item.aura] = snapshot(item.aura) end
+  local function call(item, method) if not M.managerDeaf then item[method](item) end end
+  for _, item in ipairs(gone) do call(item, "TriggerAuraRemovedAlert") end
+  for _, item in ipairs(gone) do item.isActive = false; if not M.managerDeaf then item:OnUnitAuraRemovedEvent() end end
+  for _ = 1, M.managerTwice and 2 or 1 do for _, item in ipairs(changed) do call(item, "OnUnitAuraUpdatedEvent") end end
+  for _, item in ipairs(new) do item:RefreshData() end
+  for _ = 1, M.managerTwice and 2 or 1 do for _, item in ipairs(new) do call(item, "TriggerAuraAppliedAlert") end end
+end
+
+-- Heating Up in the simulated game: n more stacks, landing together (3 at most); every one restarts the 20 s.
+function M.heatUp(n)
+  local a = M.auras["Échauffement"]
+  local count = math.min(3, (a and a.applications or 0) + (n or 1))
+  M.auras["Échauffement"] = { spellId = 400624, applications = count, duration = 20, expirationTime = M.now + 20 }
+  M.fire("UNIT_AURA", "player", {})
+end
+
 -- ------------------------------------------------------------------ driving the test
 function M.fire(event, ...)
+  local heard = event == "UNIT_AURA" and ... == "player"
+  if heard and not M.managerLast then managerHears() end
+  M.dispatch(event, ...)
+  if heard and M.managerLast then managerHears() end
+end
+function M.dispatch(event, ...)
   local list = M.events[event]
   if list then
     for f in pairs(list) do
@@ -572,6 +691,10 @@ function M.cast(id)
     else
       M.auras[name] = { spellId = 400574, applications = 1, duration = 18, expirationTime = M.now + 18 }
     end
+    if M.newAuraEachCast then   -- (a game that replaces the aura by a new one instead of changing it)
+      M.instances = (M.instances or 0) + 1
+      M.auras[name].instance = M.instances
+    end
   end
   if name == "Projectiles des Arcanes" then M.auras["Barrage de projectiles"] = nil; M.overlays[id] = nil end
   if sp.cost and sp.cost > 0 then M.auras["Idées claires"] = nil end
@@ -584,8 +707,9 @@ function M.cast(id)
   if name == "Présence spirituelle" then M.auras[name] = { spellId = 12043, applications = 0, duration = 0, expirationTime = 0 } end
   if sp.cast and sp.cast > 0 then M.auras["Présence spirituelle"] = nil end
   if sp.cd then M.cooldowns[id] = { start = M.now, duration = sp.cd } end
+  if M.auraFirst then M.fire("UNIT_AURA", "player", {}) end   -- (the order of the two is not guaranteed)
   M.fire("UNIT_SPELLCAST_SUCCEEDED", "player", "Cast-3-0", id)
-  M.fire("UNIT_AURA", "player", {})
+  if not M.auraFirst then M.fire("UNIT_AURA", "player", {}) end
   M.fire("SPELL_UPDATE_COOLDOWN")
 end
 
@@ -659,7 +783,7 @@ end
 M.leaks = {}
 local ALLOWED = { ArcanumDB = true, SLASH_ARCANUM1 = true, SLASH_ARCANUM2 = true,
   ArcanumHUD = true, ArcanumOptions = true, ArcanumOptionsPanel = true, ArcanumDiag = true,
-  BuffIconCooldownViewer = true }
+  BuffIconCooldownViewer = true, BuffBarCooldownViewer = true, C_CVar = true }
 function M.watchGlobals()
   setmetatable(_G, { __newindex = function(t, k, v)
     if not ALLOWED[k] then M.leaks[#M.leaks + 1] = tostring(k) end

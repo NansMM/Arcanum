@@ -179,6 +179,7 @@ INDIRECT_KEYS = {
     "UI/Options.lua": {
         "SOUND_LABEL[key]": ("SOUND_LABEL", LUA_STRING),            # the proc named by /arc sound
         "line": ("HELP", LUA_STRING),                               # the help lines
+        "FOLLOWED_LABEL[key]": ("FOLLOWED_LABEL", LUA_STRING),      # the procs the Cooldown Manager does not track
     },
 }
 
@@ -290,8 +291,8 @@ def main():
     g.M.advance(0.3)
     check(g.S.barrage.active and g.S.barrage.source == "cost", "Missile Barrage detected (Arcane Missiles are free)")
     badge = g.run("for _, f in ipairs(Mock.ns.Hud.procs) do if f.def.key == 'barrage' then return f end end")
-    check(badge.on is True and badge._shown is True and badge.cd._cd[2] == 15 and badge._points[1][4] > 0,
-          "Missile Barrage icon shown on the right of the character, with its 15 s")
+    check(badge.on is True and badge._shown is True and badge.total == 15 and badge.arc.time._text == "14" and badge._points[1][4] > 0,
+          "Missile Barrage arc shown on the right of the character, with its 15 s")
     check(not g.S.clear.active, "no false Clearcasting alert")
     g.M.proc("Idées claires", 12536)
     g.M.advance(0.3)
@@ -309,7 +310,7 @@ def main():
     check(not g.S.barrage.active, "Missile Barrage spent by Arcane Missiles")
     g.M.advance(1.0)
     check(not g.S.barrage.active, "no ghost Missile Barrage coming back")
-    check(badge.on is False and badge._shown is False, "Missile Barrage icon removed")
+    check(badge.on is False and badge._shown is False, "Missile Barrage arc removed")
     check(g.S.stacks == 2, "2 charges, counted despite the procs")
 
     print("In combat: Arcane Missiles channel, one volley after another")
@@ -452,7 +453,7 @@ def main():
 
     old = Game(pre='ArcanumDB = { version = 6, learn = { abBase = 500, abStep = 0.5, costTracks = true, abWindow = 18 } }')
     l = old.ns.db.learn
-    check(l.abBase is None and l.abStep is None and not l.costTracks and l.abWindow == 18 and old.ns.db.version == 9,
+    check(l.abBase is None and l.abStep is None and not l.costTracks and l.abWindow == 18 and old.ns.db.version == 10,
           "upgrade to 2.2: costs learned the old way are dropped (learned again), the window is kept")
 
     c7 = Game()   # charges before the pull; in combat the window ends and opens again
@@ -477,7 +478,7 @@ def main():
     no_errors(c7, "window across a fight")
 
     wrong = Game(pre='ArcanumDB = { version = 7, learn = { abRefresh = true, abWindow = 18 } }')
-    check(wrong.ns.db.learn.abRefresh is None and wrong.ns.db.version == 9,
+    check(wrong.ns.db.learn.abRefresh is None and wrong.ns.db.version == 10,
           "upgrade to 2.2.1: whether the window is extended is learned again (2.2.0 could learn it wrong)")
 
     print("Presence of Mind spent by the spell that starts the fight")
@@ -514,7 +515,7 @@ def main():
     tg.M.proc("Barrage de projectiles", 44401, 15)
     tg.M.advance(2.3)                                   # 12.7 s left on the proc
     mb = [f for f in tg.ns.Hud.procs.values() if f["def"].key == "barrage"][0]
-    check(mb.time._text == "12", "proc: 12.7 s left is written 12")
+    check(mb.arc.time._text == "12", "proc: 12.7 s left is written 12")
     tg.cast(EUREKA, 0.4)                                 # 7.6 s left on Eureka
     check(tg.ns.Hud.eurekaIcon.time._text == "7", "Eureka: 7.6 s left is written 7")
     tg.cast(POM, 0.3)
@@ -662,31 +663,32 @@ def main():
     f.M.proc("Barrage de projectiles", 400588)
     f.M.advance(0.6)
     check(played("barrage") == 1, "Missile Barrage has its sound")
-    check(f.S.barrage.active and right.on is True and right._shown is True and right._w == 64 and right.cd._cd[2] == 15
-          and right.icon._tex == 130588, "Missile Barrage shows on the right, with its own icon and its 15 s")
+    check(f.S.barrage.active and right.on is True and right._shown is True and right.total == 15 and right.arc._shown is True
+          and right.round._shown is False, "Missile Barrage shows on the right: its arc and its 15 s, without the icon")
     check(left.on is False, "nothing on the left as long as there is no Clearcasting")
     f.M.proc("Idées claires", 12536)
     f.M.advance(0.3)
-    check(left.echo._tex == 449486 and 0 < left.echo._alpha < 0.8 and left.echo._w > left.decor._w,
-          "when the proc fires, the light wave is an echo of its decoration, growing wider")
-    check(right.echo._alpha == 0, "the wave of Missile Barrage, which fired earlier, has faded out")
-    check(left.on is True and left._shown is True and left.icon._tex == 130536 and right.on is True,
-          "Clearcasting shows on the left, with its own icon, at the same time")
-    check(left.decor._shown is True and left.decor._tex == 449486 and right.decor._tex == 449486,
-          "the proc decoration: the game's rune arc, by its file id")
-    check(left.decor._desat is True and not right.decor._desat,
+    check(left.arc.echo._tex == 449486 and 0 < left.arc.echo._alpha < 0.8 and left.arc.echo._w > left.arc.unlit._w,
+          "when the proc fires, the light wave is an echo of its arc, growing wider")
+    check(right.arc.echo._alpha == 0, "the wave of Missile Barrage, which fired earlier, has faded out")
+    check(left.on is True and left._shown is True and right.on is True, "Clearcasting shows on the left at the same time")
+    check(left.arc.lit._tex == 449486 and right.arc.lit._tex == 449486 and left.arc.unlit._tex == 449486,
+          "the arc: the game's rune arc, by its file id")
+    check(left.arc.lit._desat is True and not right.arc.lit._desat,
           "the same arc on both sides: greyed and tinted for Clearcasting, as is for Missile Barrage")
-    check(abs(left.decor._h - 256) < 12 and abs(left.decor._w - 128) < 6
-          and left.decor._points[1][4] == -48 and right.decor._points[1][4] == 48,
-          "large arcs, on the outer side of each proc")
+    check(abs(left.arc.unlit._h - 256) < 12 and abs(left.arc.unlit._w - 128) < 6 and left.arc._points[1][4] == 0
+          and left.arc.time._points[1][4] > 0 > right.arc.time._points[1][4],
+          "large arcs in place of the icons, the seconds inside their curve, toward the character")
     said = f.slash("decor")
-    check(f.ns.db.decor is False and left.decor._shown is False and right.decor._shown is False and left._shown is True
-          and said == ["décor des procs masqué."], "/arc decor: the procs stay, without decoration")
+    check(f.ns.db.zones.clear.form == "icon" and f.ns.db.zones.heat.form == "icon" and left.arc._shown is False
+          and right.arc._shown is False and left._shown is True and left.round._shown is True and left.round.icon._tex == 130536
+          and right.round.icon._tex == 130588 and right.round.cd._cd[2] == 15 and right.round._w == 64
+          and said == ["procs affichés en icônes de sorts."], "/arc decor: the procs become icons, with their time left")
     said = f.slash("decor")
-    check(f.ns.db.decor is True and left.decor._shown is True and left.echo._tex == 449486
-          and said == ["décor des procs affiché."], "/arc decor again: the decoration is back, and the wave gets its image back")
+    check(f.ns.db.zones.clear.form == "arc" and left.arc._shown is True and left.round._shown is False
+          and said == ["procs affichés en arcs de runes."], "/arc decor again: back to the arcs")
     f.M.advance(0.8)
-    check(left.echo._alpha == 0 and right.echo._alpha == 0, "once the wave has passed, only the decoration is left")
+    check(left.arc.echo._alpha == 0 and right.arc.echo._alpha == 0, "once the wave has passed, only the arc is left")
     f.run('Mock.ns.Set("spread", 200)')
     check(left._points[1][4] == -200 and right._points[1][4] == 200, "spread setting: the zones move away from the character")
     f.slash("ecart 120")
@@ -694,10 +696,10 @@ def main():
     said = f.slash("ecart 20")
     check(f.ns.db.spread == 120 and said == ["écartement entre 80 et 320, par exemple /arc ecart 150."],
           "/arc ecart 20: out of range, refused")
-    f.run('Mock.ns.Set("showProcs", false)')
+    f.run('Mock.ns.SetZone("barrage", "show", false)')
     f.M.advance(0.6)
-    check(right.on is False and not right._shown, "\"procs\" setting off: the icons go away")
-    f.run('Mock.ns.Set("showProcs", true)')
+    check(right.on is False and not right._shown and left._shown is True, "Missile Barrage turned off: its arc goes away, Clearcasting stays")
+    f.run('Mock.ns.SetZone("barrage", "show", true)')
     f.M.setCombat(False)
     f.run('Mock.auras = {}; Mock.fire("UNIT_AURA", "player", {})')
     f.slash("demo")
@@ -741,18 +743,27 @@ def main():
     check(f.ns.db.soundKit.barrage is None, "/arc son barrage: back to the default sound")
     f.slash("son burst 3071")
     check(f.ns.db.soundKit.burst is None, "/arc son burst: that cue no longer exists")
-    f.run('Mock.ns.Hud.PreviewDecor()')
+    f.run('Mock.ns.Hud.Preview("clear"); Mock.ns.Hud.Preview("barrage")')
     f.M.advance(0.6)
-    check(left.on is True and right.on is True and hud.fight._alpha > 0.9, "decoration preview: both procs show out of combat")
+    check(left.on is True and right.on is True and hud.fight._alpha > 0.9 and left.arc.time._text == "8",
+          "preview: both procs show out of combat, with a made-up time left")
     f.M.advance(0.3)
-    check(left.echo._alpha == 0, "the preview's wave is over: only the decoration is left")
-    f.run('Mock.ns.Hud.PreviewDecor()')
+    check(left.arc.echo._alpha == 0, "the preview's wave is over: only the arc is left")
+    f.run('Mock.ns.Hud.Preview("clear")')
     f.M.advance(0.2)
-    check(0 < left.echo._alpha < 0.8, "a new preview starts the wave again, even with the procs already shown")
-    f.run('Mock.ns.Set("decor", false)')
-    check(left.echo._alpha == 0 and left.decor._shown is False, "hiding the decoration during the preview turns off the arc and its echo")
-    f.run('Mock.ns.Set("decor", true)')
-    check(left.on is True and left.decor._shown is True, "showing it again displays it on the HUD right away")
+    check(0 < left.arc.echo._alpha < 0.8, "a new preview starts the wave again, even with the proc already shown")
+    f.run('Mock.ns.SetZone("clear", "wave", false)')
+    check(left.arc.echo._alpha == 0 and left.arc._shown is True, "turning the wave off during the preview stops it, the arc stays")
+    pv = Game(pre="Mock.spells[11366].known = true")
+    pv.run('Mock.ns.Hud.Preview("clear"); Mock.ns.Hud.Preview("barrage"); Mock.ns.Hud.Preview("heat")')
+    pv.M.advance(1.0)
+    parts = list(pv.ns.Hud.procs.values()) + [pv.ns.Hud.heatArc]
+    lit = [f._shown is True for f in parts]
+    pv.fight()
+    pv.M.advance(0.5)
+    check(all(lit) and not any(f._shown for f in parts), "a fight starts during a preview: the made-up procs go away")
+    no_errors(pv, "preview cut by a fight")
+    f.run('Mock.ns.SetZone("clear", "wave", true)')
     f.M.advance(5.5)
     check(left.on is False and right.on is False, "then they go away after a few seconds")
     f.slash("verrou")
@@ -763,16 +774,16 @@ def main():
     print("Saved variables from earlier versions")
     m = Game(pre='ArcanumDB = { version = 4, point = { "CENTER", "CENTER", 0, -170 }, showNext = false, '
                  'showMana = true, scale = 1.2, targetStacks = 3, decor = "fleurs" }')
-    check(m.ns.db.decor is True, "an old decoration name in the saved settings: the decoration is shown")
+    check(m.ns.db.zones.clear.form == "arc" and m.ns.db.decor is None, "an old decoration name in the saved settings: the procs are arcs")
     m2 = Game(pre='ArcanumDB = { version = 5, decor = "aucun" }')
-    check(m2.ns.db.decor is False, "the old choice \"aucun\" (none): the decoration stays hidden")
+    check(m2.ns.db.zones.clear.form == "icon", "the old choice \"aucun\" (none): no arc, the procs stay icons")
     check(m.ns.db.point[3] == 0 and m.ns.db.point[4] == 0 and m.ns.db.spread == 150,
           "upgrade from a 0.12: the HUD is centred on the character again")
     check(m.ns.db.showNext is None and m.ns.db.showMana is None and m.ns.db.targetStacks is None and m.ns.db.scale == 1.2,
           "the settings of the old ring and of the advice are forgotten, the others kept")
     old = Game(pre='ArcanumDB = { version = 2, wrathStacks = 3, thrifty = true }')
     check(old.ns.db.wrathStacks is None and old.ns.db.thrifty is None and old.ns.db.targetStacks is None
-          and old.ns.db.version == 9, "settings from a 0.x: the advice thresholds are dropped, nothing takes their place")
+          and old.ns.db.version == 10, "settings from a 0.x: the advice thresholds are dropped, nothing takes their place")
     m3 = Game(pre='ArcanumDB = { version = 5, soundKit = { barrage = "voix" }, targetStacks = 3, burstOne = true, '
                   'fillerRank = "max", cutForClear = true, openWrath = true, adviseBurst = false, anticipate = true, '
                   'learn = { cd = { power = 180 } } }')
@@ -783,7 +794,7 @@ def main():
                                           "adviseBurst", "anticipate")),
           "upgrade to 2.0: the settings of the advice engine are deleted")
     check(db.learn.cd is None, "upgrade to 2.0: the learned cooldowns are deleted")
-    check(db.version == 9, "upgrade to 2.0: the saved variables are at the current version (9)")
+    check(db.version == 10, "upgrade to 2.0: the saved variables are at the current version (10)")
     for game in (m, m2, old, m3):
         game.M.advance(1.0)
     no_errors(m, "settings upgrade from 0.12")
@@ -793,10 +804,23 @@ def main():
     q = Game()
     name = lambda key: q.run('return Mock.ns.Hud.SoundName("%s")' % key)
     check(name("barrage") == "Par défaut", "settings: the Missile Barrage sound is the default one")
+    q.run('Mock.lastKit = nil; Mock.ns.Hud.CycleSound("barrage", 1)')
+    check(q.ns.db.soundKit.barrage == "none" and name("barrage") == "Aucun son" and q.M.lastKit is None,
+          "next arrow: no sound for this proc")
+    q.fight()
+    q.M.proc("Barrage de projectiles", 400588)
+    q.M.advance(0.5)
+    check(q.S.barrage.active and q.M.lastKit is None and len(q.sound_files()) == 0, "it then fires in silence")
+    q.cast(AM, 1.0)
+    q.M.proc("Idées claires", 12536)
+    q.M.advance(0.5)
+    check(q.S.clear.active and q.M.lastKit == 4874, "and Clearcasting keeps its sound")
+    q.M.setCombat(False)
     q.run('Mock.ns.Hud.CycleSound("barrage", 1)')
     check(q.ns.db.soundKit.barrage == 18019 and q.M.lastKit == 18019 and name("barrage") == "Notification Battle.net",
           "next arrow: the first named sound is picked and played")
-    q.run('Mock.ns.Hud.CycleSound("barrage", -1); Mock.ns.Hud.CycleSound("barrage", -1)')
+    for _ in range(3):
+        q.run('Mock.ns.Hud.CycleSound("barrage", -1)')
     check(q.ns.db.soundKit.barrage == "voice" and name("barrage") == "Voix du jeu" and q.spoken()[-1] == "Barrage de projectiles",
           "previous arrow from the default: the game voice says the proc's name, in French")
     q.run('Mock.voices = {}; Mock.ns.Hud.CycleSound("barrage", 1)')
@@ -814,9 +838,8 @@ def main():
     check(name("barrage") == "Son n° 1234", "a number outside the list shows as is")
     q.run('Mock.ns.Hud.CycleSound("barrage", 1)')
     check(q.ns.db.soundKit.barrage is None, "and stays one of the choices: the next arrow goes back to the default")
-    q.slash("")
-    check(q.M.named["ArcanumOptions"]._shown is True and q.M.named["ArcanumOptions"]._w < 400,
-          "the settings open, in a single column")
+    said = q.slash("son barrage aucun")
+    check(q.ns.db.soundKit.barrage == "none" and said == ["Barrage de projectiles : aucun son."], "/arc son barrage aucun: no sound")
     no_errors(q, "sounds by their name")
 
     print("Frugality: game calls and display operations")
@@ -960,8 +983,8 @@ def main():
     d.run('Mock.fire("PLAYER_TARGET_CHANGED")')
     d.M.advance(1.0)
     check(group._alpha > 0.9, "hostile target: HUD visible")
-    for key in ("showCharges", "showProcs", "showReminders", "showReminders", "enabled", "enabled"):
-        d.run('Mock.ns.Set("%s", not Mock.ns.db.%s)' % (key, key))
+    for zone, key in (("charges", "show"), ("clear", "show"), ("remind", "armor"), ("remind", "armor"), ("buffs", "pom")):
+        d.run('Mock.ns.SetZone("%s", "%s", not Mock.ns.db.zones.%s.%s)' % (zone, key, zone, key))
         d.M.advance(0.2)
     d.slash("diag")
     report = d.M.named["ArcanumDiag"].text
@@ -1000,10 +1023,11 @@ def main():
     stuck = 0
     for phase in range(10):   # the preview can end at any moment between two state passes
         r.M.advance(0.1 * phase + 0.03)
-        r.run("Mock.ns.Hud.PreviewDecor()")
+        r.run('Mock.ns.Hud.Preview("clear"); Mock.ns.Hud.Preview("barrage"); Mock.ns.Hud.Preview("heat")')
         r.M.advance(7)
-        stuck += sum(1 for f in (left, right) if f.on or f.vis != 0 or f._shown or f.echo._alpha != 0)
-    check(stuck == 0, "after a decoration preview the proc icons are fully hidden, whenever it ends (no flash at the next fight)")
+        stuck += sum(1 for f in (left, right, hud.heatArc) if f.on or f.vis != 0 or f._shown)
+        stuck += sum(1 for a in (left.arc, right.arc, hud.heatArc) if a.echo._alpha != 0)
+    check(stuck == 0, "after a preview the procs are fully hidden, whenever it ends (no flash at the next fight)")
     r.fight()
     r.cast(POM)
     r.M.advance(0.5)
@@ -1084,6 +1108,165 @@ def main():
           "the setting that showed nothing and the old burst observations are dropped; the rest is kept")
     no_errors(old, "review: saved position")
 
+    print("The rune arc is the timer")
+    ar = Game()
+    ar.buffed()
+    ar.fight()
+    side = lambda key: ar.run("for _, b in ipairs(Mock.ns.Hud.procs) do if b.def.key == '%s' then return b end end" % key)
+    mb, cc = side("barrage"), side("clear")
+    ar.M.proc("Barrage de projectiles", 400588)
+    ar.M.advance(1.0)
+    full = mb.arc.lit._h
+    ar.M.advance(6.5)
+    half = mb.arc.lit._h
+    check(full > 235 and abs(half - 128) < 8 and mb.arc.unlit._h == 256 and mb.arc.lit._points[1][1] == "BOTTOM",
+          "it empties from top to bottom: half of it is left halfway (%d of 256 px)" % half)
+    check(mb.arc.last is False and mb.arc.time._text == "7" and mb.arc.time._size == 24, "with the seconds left inside its curve")
+    ar.M.advance(4.0)
+    check(mb.arc.time._text == "3" and mb.arc.last is True and mb.arc.time._size == 34 and mb.arc.lit._desat is True
+          and list(mb.arc.unlit._color.values())[:3] == [1, 1, 1], "the last 3 seconds: the whole arc turns white and the number grows")
+    ar.cast(AM, 1.0)
+    ar.M.proc("Barrage de projectiles", 400588)
+    ar.M.advance(0.5)
+    check(mb.arc.last is False and mb.arc.time._size == 24 and not mb.arc.lit._desat, "a new proc: whole again, in its own colors")
+    ar.M.proc("Barrage de projectiles", 400588, 60)          # refreshed by the game: nothing announces it in combat
+    ar.M.advance(17.0)
+    check(ar.S.barrage.active and ar.S.barrage.expire is None and mb.arc.time._text == "" and mb.arc.lit._h == 256,
+          "time left unknown: the arc stays whole, without a number")
+    ar.run('Mock.ns.SetZone("barrage", "form", "both")')
+    ar.M.advance(0.2)
+    check(mb.arc._shown is True and mb.round._shown is True and mb.arc._points[1][4] == 48 and mb.arc.time._text == "",
+          "form \"both\": the icon, its arc on the outer side, and the seconds only on the icon")
+    ar.run('Mock.ns.SetZone("barrage", "form", "icon")')
+    check(mb.arc._shown is False and mb.round._shown is True and cc.arc._shown is True, "form \"icon\", for this proc only")
+    no_errors(ar, "arc timer")
+
+    print("Settings zone by zone")
+    zo = Game(pre="Mock.spells[11366].known = true")
+    zo.buffed()
+    zo.fight()
+    for _ in range(4):
+        zo.cast(AB)
+    hud = zo.ns.Hud
+    crystal, bar = hud.crystals[1], hud.bar
+    spot = lambda f: (f._points[1][4] * f._scale, f._points[1][5] * f._scale)   # on screen, from the character
+    before, bar_before = spot(crystal), spot(bar)
+    zo.run('Mock.ns.SetZone("charges", "size", 1.5)')
+    after = spot(crystal)
+    check(crystal._scale == 1.5 and abs(after[0] - before[0] * 1.5) < 0.01 and abs(after[1] - before[1]) < 0.01
+          and spot(bar)[1] < bar_before[1], "charges at 150 %: larger, still centred at the same height, their bar lower")
+    check(all(f._scale == 1 for f in hud.procs.values()) and hud.heatArc._scale == 1, "the other zones keep their size")
+    zo.run('Mock.ns.SetZone("charges", "bar", false)')
+    zo.M.advance(0.2)
+    check(bar._alpha == 0 and hud.barText._text == "" and crystal._shown is True, "the bar can be hidden, the crystals stay")
+    zo.cast(POM, 0.5)
+    check(hud.pomIcon.on is True, "Presence of Mind shows")
+    zo.run('Mock.ns.SetZone("buffs", "pom", false)')
+    zo.cast(AP, 0.6)
+    check(hud.pomIcon.on is False and hud.powerIcon.on is True and hud.powerIcon._points[1][4] == 0,
+          "a buff turned off on its own: the others stay, centred")
+    zo.run('Mock.ns.SetZone("buffs", "pom", true)')
+    zo.M.advance(0.5)
+    check(hud.pomIcon.on is True and hud.pomIcon._shown is True and hud.pomIcon._alpha > 0.9, "turned back on: it is back")
+    no_errors(zo, "zones")
+
+    rm = Game(pre="Mock.items = {}; Mock.spells[11366].known = true")
+    rm.M.advance(1.5)
+    reminders = lambda: sorted(rm.S.reminders.values())
+    check(reminders() == ["food", "gemspell", "intellect", "magearmor", "water"], "five reminders")
+    for key, gone in (("food", "food"), ("gem", "gemspell"), ("armor", "magearmor")):
+        rm.run('Mock.ns.SetZone("remind", "%s", false)' % key)
+        rm.M.advance(0.1)
+        check(gone not in reminders(), "reminder \"%s\" turned off on its own: gone right away" % key)
+    check(reminders() == ["intellect", "water"], "the others stay")
+    rm.run('Mock.auras["Échauffement"] = { spellId = 400624, applications = 1, duration = 20, expirationTime = Mock.now + 20 }; '
+           'Mock.fire("UNIT_AURA", "player", {})')
+    rm.M.advance(1.0)
+    hidden = rm.ns.Hud.prep._alpha
+    rm.run('Mock.ns.SetZone("heat", "show", false)')
+    rm.M.advance(1.0)
+    check(hidden == 0 and rm.ns.Hud.prep._alpha > 0.9, "Heating Up takes the place of the reminders, except when it is turned off")
+    no_errors(rm, "reminders one by one")
+
+    up = Game(pre='ArcanumDB = { version = 9, decor = true, flash = false, showCharges = false, showHeat = true, showProcs = true, '
+                  'showReminders = false, soundKit = { heat = 1507 }, spread = 170 }')
+    z = up.ns.db.zones
+    check(z.clear.form == "arc" and z.clear.wave is False and z.clear.show is True and z.charges.show is False and z.heat.show is True
+          and not any(z.remind[k] for k in ("intellect", "armor", "water", "food", "gem")) and z.remind.size == 1,
+          "upgrade from 2.4: what was hidden stays hidden, zone by zone")
+    check(up.ns.db.version == 10 and up.ns.db.spread == 170 and up.ns.db.soundKit.heat == 1507
+          and all(up.ns.db[k] is None for k in ("decor", "flash", "showCharges", "showHeat", "showProcs", "showReminders")),
+          "the old settings are gone, the others kept")
+    noproc = Game(pre="ArcanumDB = { version = 9, showProcs = false, decor = false }").ns.db.zones
+    check(not (noproc.clear.show or noproc.barrage.show or noproc.buffs.pom or noproc.buffs.eureka or noproc.buffs.power)
+          and noproc.barrage.form == "icon" and noproc.heat.form == "icon", "procs hidden, and arcs hidden, in 2.4: the same in 2.5")
+    odd = Game(pre='ArcanumDB = { version = 10, zones = { clear = { form = "ring", size = 9 }, heat = 3 } }')
+    z = odd.ns.db.zones
+    check(z.clear.form == "arc" and z.clear.size == 1 and z.clear.show is True and z.heat.form == "arc" and z.buffs.pom is True,
+          "unreadable zone settings go back to their default")
+    odd.slash("reset")
+    odd.run('Mock.ns.SetZone("clear", "size", 1.4)')
+    check(odd.ns.DEFAULTS.zones.clear.size == 1, "changing a zone never changes the defaults")
+    no_errors(up, "upgrade to 2.5")
+    no_errors(odd, "unreadable zone settings")
+
+    print("The settings window: a picture of the HUD")
+    w = Game(pre="Mock.spells[11366].known = true")
+    w.slash("")
+    ed = w.M.named["ArcanumOptions"].editor
+    click = lambda f: f._scripts.OnClick(f)
+    keys = ("all", "clear", "barrage", "buffs", "charges", "heat", "remind")
+    check(ed.selected == "all" and sorted(ed.buttons.keys()) == sorted(keys), "it opens on the whole HUD; six zones and the character can be clicked")
+    for key in keys:
+        click(ed.buttons[key])
+        check(ed.selected == key and [k for k in ed.pages.keys() if ed.pages[k]._shown] == [key]
+              and [k for k in keys if ed.buttons[k].selected] == [key], "click on \"%s\": its settings, and only them" % key)
+    def widgets(page):
+        """The clickable pieces of a page, by the text they show."""
+        return dict((f.label._text, f) for f in page.clickable.values() if f.label is not None)
+    w.run("""
+      for key, page in pairs(Mock.named.ArcanumOptions.editor.pages) do
+        page.clickable = {}
+        for f in pairs(Mock.frames) do if f._parent == page and f._scripts.OnClick then page.clickable[#page.clickable + 1] = f end end
+      end""")
+    w.run("""
+      local hud = { [Mock.ns.Hud.heatArc] = true }
+      for _, f in ipairs(Mock.ns.Hud.procs) do hud[f.arc] = true end
+      function Mock.waves()   -- the arcs of the picture (not those of the HUD) with their wave showing
+        local n = 0
+        for f in pairs(Mock.frames) do if f.echo and not hud[f] and (f.echo._alpha or 0) > 0 then n = n + 1 end end
+        return n
+      end""")
+    w.M.advance(0.7)
+    check(w.M.waves() == 0, "nothing moves on the picture until a proc is changed")
+    w.run('Mock.ns.SetZone("barrage", "wave", false)')
+    w.M.advance(0.1)
+    off = w.M.waves()
+    w.run('Mock.ns.SetZone("barrage", "wave", true)')
+    w.M.advance(0.1)
+    check(off == 0 and w.M.waves() == 1, "\"light wave\" turned on: it plays on the picture, since the window covers the HUD")
+    clear = widgets(ed.pages.clear)
+    click(ed.buttons.clear)
+    click(clear["Icône"])
+    check(w.ns.db.zones.clear.form == "icon" and w.ns.db.zones.barrage.form == "arc", "\"Icône\" on the Clearcasting page: that proc only")
+    click(clear["+"])
+    check(abs(w.ns.db.zones.clear.size - 1.1) < 1e-6 and w.ns.db.scale == 1, "\"+\": that zone grows, not the HUD")
+    click(clear[">"])
+    check(w.ns.db.soundKit.clear == "none" and clear["Par défaut"].label._text == "Aucun son", "\">\": the next sound, for that proc only")
+    click(ed.buttons.all)
+    for f in ed.pages.all.clickable.values():
+        if f.label is not None and f.label._text == "+":
+            click(f)
+    check(abs(w.ns.db.scale - 1.05) < 1e-6 and w.ns.db.spread == 160, "on the character's page, \"+\": the size of the whole HUD, and the spread")
+    rows = [f for f in ed.pages.remind.clickable.values() if f.label is None]
+    for f in rows:
+        click(f)
+    check(len(rows) == 5 and not any(w.ns.db.zones.remind[k] for k in ("intellect", "armor", "water", "food", "gem")),
+          "the reminders page has five switches, one per reminder")
+    w.slash("reset")
+    check(w.ns.db.zones.clear.form == "arc" and clear["+"] is not None, "/arc reset puts the zones back to their default")
+    no_errors(w, "settings window")
+
     print("The game's Options > AddOns list")
     o = Game()
     cats = list(o.M.settingsCategories.values())
@@ -1093,8 +1276,11 @@ def main():
     o.slash("")
     window = o.M.named["ArcanumOptions"]
     check(window._shown is True, "/arc still opens Arcanum's own window")
-    o.run('Mock.ns.Set("showCharges", false); Mock.ns.Options.Refresh()')
-    check(o.ns.db.showCharges is False, "a change refreshes both copies of the settings without error")
+    panel = o.M.named["ArcanumOptionsPanel"]
+    check(panel.editor is None, "its settings are only built when it is opened")
+    panel._scripts.OnShow(panel)
+    o.run('Mock.ns.SetZone("charges", "show", false)')
+    check(panel.editor is not None and o.ns.db.zones.charges.show is False, "a change refreshes both copies of the settings without error")
     o.fight()
     o.M.advance(0.3)
     no_errors(o, "game options panel")
@@ -1112,6 +1298,8 @@ def main():
     check(e.M.named["ArcanumOptions"]._shown is True, "/arc opens the settings window")
     name = lambda key: e.run('return Mock.ns.Hud.SoundName("%s")' % key)
     check(name("barrage") == "Default", "the Missile Barrage sound is named \"Default\"")
+    e.run('Mock.ns.Hud.CycleSound("barrage", 1)')
+    check(name("barrage") == "No sound", "next arrow: \"No sound\"")
     e.run('Mock.ns.Hud.CycleSound("barrage", 1)')
     check(e.ns.db.soundKit.barrage == 18019 and name("barrage") == "Battle.net notification",
           "next arrow: \"Battle.net notification\"")
@@ -1167,6 +1355,8 @@ def main():
 
     print("Heating Up (Pyroblast stacks)")
     h = Game(pre='Mock.spells[11366].known = true')
+    h.run('Mock.ns.SetZone("heat", "form", "both")')          # (the arc, and the Pyroblast icon at 3 stacks)
+    h.M.advance(6)
     h.buffed()
     h.M.advance(1.2)
     check(h.S.heat == 0 and h.ns.db.learn.pyroRef is not None, "learns Pyroblast base cast ratio out of combat")
@@ -1308,8 +1498,665 @@ def main():
 
     wrong_heat = Game(pre='ArcanumDB = { version = 8, learn = { pyroRef = 1.0, pyroStep = 0.125, castTracks = true } }')
     check(wrong_heat.ns.db.learn.pyroRef is None and wrong_heat.ns.db.learn.pyroStep is None
-          and wrong_heat.ns.db.learn.castTracks is False and wrong_heat.ns.db.version == 9,
+          and wrong_heat.ns.db.learn.castTracks is False and wrong_heat.ns.db.version == 10,
           "upgrade to 2.4.3: pyroRef and pyroStep learned before the lag fix are dropped")
+
+    print("Heating Up and Cooldown Manager: readings the game updates late")
+    HEAT_AURA = ('Mock.auras["Échauffement"] = { spellId = 400624, applications = %d, duration = 20, '
+                 'expirationTime = Mock.now + 20 }; Mock.fire("UNIT_AURA", "player", {})')
+    NO_HEAT = 'Mock.auras["Échauffement"] = nil; Mock.fire("UNIT_AURA", "player", {})'
+
+    def fire_mage(pre=""):
+        """A mage who knows Pyroblast, in combat, with its base cast time and the step per stack already learned."""
+        q = Game(pre="Mock.spells[11366].known = true; " + pre)
+        q.buffed()
+        q.M.advance(1.2)
+        q.run(HEAT_AURA % 1)
+        q.M.advance(1.3)
+        q.run(NO_HEAT)
+        q.M.advance(1.5)
+        q.fight()
+        q.run('Mock.heatLog = {}; Mock.ns:On("HEAT", function(n) Mock.heatLog[#Mock.heatLog + 1] = n end)')
+        return q
+
+    hi = fire_mage()
+    hi.run('Mock.ns.SetZone("heat", "form", "icon")')
+    hi.run(HEAT_AURA % 3)
+    hi.M.advance(1.0)
+    pyro = hi.ns.Hud.pyroIcon
+    check(pyro._shown is True and pyro._alpha == 1, "3 stacks in combat: the Pyroblast icon shows")
+    hi.run('Mock.ns.SetZone("heat", "show", false)')
+    hi.M.advance(1.0)
+    check(hi.ns.Hud.fight._alpha > 0.9 and pyro._shown is False and pyro._alpha == 0,
+          "Heating Up turned off at 3 stacks: the Pyroblast icon goes away, even in combat")
+    hi.run('Mock.ns.SetZone("heat", "show", true)')
+    hi.M.advance(1.0)
+    check(pyro._shown is True and pyro._alpha == 1, "turned back on: the icon is back")
+    no_errors(hi, "Heating Up setting")
+
+    for pre, label in (("Mock.castAware = false;", "cast time that does not follow the stacks"),
+                       ("local info = C_Spell.GetSpellInfo; C_Spell.GetSpellInfo = function(id) local i = info(id); "
+                        "if i then i.castTime = nil end; return i end;", "cast time unreadable")):
+        gl = Game(pre="Mock.spells[11366].known = true; " + pre)
+        gl.buffed()
+        gl.M.advance(1.2)
+        gl.fight()
+        before = len(gl.sound_files())
+        gl.run('Mock.overlays[11366] = true; Mock.fire("SPELL_ACTIVATION_OVERLAY_GLOW_SHOW", 11366)')
+        gl.M.advance(10)
+        check(gl.S.heat == 3 and gl.S.heatSource == "glow" and abs(gl.S.heatExpire - gl.M.now - 10) < 0.3,
+              "%s: 10 s after the glow, 10 s are left (the timer runs)" % label)
+        gl.M.advance(12)
+        check(gl.S.heat == 3 and gl.S.heatExpire is None and len(gl.sound_files()) == before + 1,
+              "%s: glow still lit after 20 s, the stacks stay without a timer, announced once" % label)
+        gl.run('Mock.overlays[11366] = nil; Mock.fire("SPELL_ACTIVATION_OVERLAY_GLOW_HIDE", 11366)')
+        no_errors(gl, "glow timer, " + label)
+
+    for n in (1, 2, 3):
+        for lag in (0.1, 0.4, 0.6):
+            gh = fire_mage()
+            gh.run(HEAT_AURA % n)
+            gh.M.advance(1.5)
+            before = len(gh.sound_files())
+            gh.run('Mock.heatLog = {}; Mock.freezeCasts(%s); Mock.auras["Échauffement"] = nil' % lag)
+            gh.cast(11366, 2.0)
+            check(list(gh.M.heatLog.values()) == [0] and len(gh.sound_files()) == before,
+                  "Pyroblast at %d stack(s), cast time updated %.1f s late: no ghost stack, no sound" % (n, lag))
+    no_errors(gh, "late cast time")
+
+    gf = fire_mage()                                        # Pyroblast at 2 stacks, then a Fire Blast crit: 2 again
+    gf.run(HEAT_AURA % 2)
+    gf.M.advance(1.5)
+    gf.run('Mock.freezeCasts(0.1); Mock.auras["Échauffement"] = nil')
+    gf.cast(11366, 0.3)
+    gf.run('Mock.fire("SPELL_UPDATE_USABLE")')
+    gf.M.advance(0.1)
+    gf.run(HEAT_AURA % 2)
+    gf.M.advance(0.2)
+    check(gf.S.heat == 2, "2 new stacks right after a Pyroblast cast at 2: shown as soon as the cast time has followed")
+    no_errors(gf, "new stacks after Pyroblast")
+
+    ghosts = 0                                              # the glow, known only by asking the game once a second
+    for i in range(20):
+        gp = fire_mage()
+        gp.run(HEAT_AURA % 3 + "; Mock.overlays[11366] = true")
+        gp.M.advance(2.0 + i * 0.05)                        # the Pyroblast lands at any moment of that second
+        gp.run('Mock.heatLog = {}; Mock.auras["Échauffement"] = nil; Mock.overlays[11366] = nil')
+        gp.cast(11366, 2.0)
+        ghosts += list(gp.M.heatLog.values()) != [0]
+    check(ghosts == 0, "Pyroblast at 3 stacks: a glow read before the cast does not bring them back")
+    no_errors(gp, "glow read before the cast")
+
+    ICON = ('Mock.trackBuff(50, %d, "%s"); Mock.icon = BuffIconCooldownViewer.items[1]; Mock.icon.on = true; '
+            'Mock.icon.IsActive = function() return Mock.icon.on end; ')
+    for n, text in ((3, '"3"'), (2, '"2"'), (1, "nil")):    # (Blizzard's icon writes no number for one stack)
+        gi = fire_mage(ICON % (400624, "Échauffement") + 'Mock.icon.Count = { GetText = function() return Mock.icon.text end };')
+        gi.run("Mock.icon.on = true; Mock.icon.text = %s; " % text + HEAT_AURA % n)
+        gi.M.advance(1.5)
+        before = len(gi.sound_files())
+        had = gi.S.heat
+        gi.run('Mock.heatLog = {}; Mock.freezeCasts(0.4); Mock.auras["Échauffement"] = nil')
+        gi.cast(11366, 0.3)
+        gi.run('Mock.icon.on = false; Mock.icon.text = nil')
+        gi.M.advance(2.0)
+        check(had == n and list(gi.M.heatLog.values()) == [0] and len(gi.sound_files()) == before,
+              "Pyroblast at %d stack(s), Cooldown Manager icon and cast time both late: no ghost stack" % n)
+        no_errors(gi, "late icon")
+
+    HEAT_ICON = ICON % (400624, "Échauffement")             # Presence of Mind hides the cast time: only the icon is left
+    for first, label in (("false", "never lit for these stacks"), ("true", "lit, then off while the cast time still shows them")):
+        ip = fire_mage(HEAT_ICON)
+        ip.run("Mock.icon.on = false")
+        ip.M.advance(1.0)
+        ip.run("Mock.icon.on = %s; " % first + HEAT_AURA % 3)
+        ip.M.advance(0.5)
+        ip.run("Mock.icon.on = false")
+        ip.M.advance(1.0)
+        had = ip.S.heat
+        ip.cast(POM, 2.0)
+        check(had == 3 and ip.S.pom.active and ip.S.heat == 3,
+              "Presence of Mind at 3 stacks, Cooldown Manager icon %s: the stacks stay" % label)
+        no_errors(ip, "icon off during Presence of Mind")
+    ie = fire_mage(HEAT_ICON)
+    ie.run(HEAT_AURA % 3)
+    ie.M.advance(1.0)
+    ie.cast(POM, 1.0)
+    had = ie.S.heat
+    ie.run("Mock.icon.on = false; " + NO_HEAT)
+    ie.M.advance(1.0)
+    check(had == 3 and ie.S.pom.active and ie.S.heat == 0,
+          "an icon that was right until then goes off during Presence of Mind: the stacks are over")
+    no_errors(ie, "stacks over during Presence of Mind")
+
+    for spell, key, aura, lasts in ((AP, "power", "Pouvoir des Arcanes", 15), (POM, "pom", "Présence spirituelle", None)):
+        for late in (True, False):
+            ci = Game(pre=ICON % (spell, aura))
+            ci.buffed()
+            ci.fight()
+            ci.M.advance(0.5)
+            ci.run("Mock.icon.on = false")                  # the icon has shown once, then went off: it is known to work
+            ci.M.advance(2.0)
+            ci.run('Mock.procLog = {}; Mock.ns:On("PROC", function(k) Mock.procLog[#Mock.procLog + 1] = "+" .. k end); '
+                   'Mock.ns:On("PROC_END", function(k) Mock.procLog[#Mock.procLog + 1] = "-" .. k end)')
+            ci.cast(spell, 0.3)
+            if late:
+                ci.run("Mock.icon.on = true")
+            ci.M.advance(1.0)
+            check(ci.S[key].active and list(ci.M.procLog.values()) == ["+" + key],
+                  "%s cast, Cooldown Manager icon %s: active at once, without flickering" % (aura, "late" if late else "stuck off"))
+            if late:
+                check(ci.S[key].source == "manager", "then the icon is the source")
+                ci.run('Mock.icon.on = false')
+                ci.M.advance(1.0)
+                check(not ci.S[key].active, "and when it goes off, %s ends" % aura)
+            elif lasts:
+                ci.M.advance(lasts)
+                check(not ci.S[key].active, "and ends after its %d s" % lasts)
+            else:
+                ci.cast(WRATH)
+                check(not ci.S[key].active, "and ends with the spell that spends it")
+            no_errors(ci, aura)
+
+    print("Heating Up as an arc, in the Arcane Fire cycle")
+    af = fire_mage()
+    hud = af.ns.Hud
+    arc, pyro = hud.heatArc, hud.pyroIcon
+    fires = lambda: len([c for c in hud.heatCrystals.values() if c._shown])
+    for n in (1, 2, 3):
+        af.run(HEAT_AURA % n)
+        af.M.advance(1.0)
+        check(af.S.heat == n and fires() == n and arc._shown is True and arc.time._text in ("18", "19") and not pyro._shown
+              and hud.heatBar._alpha == 0, "%d stack(s): as many crystals in the arc, its seconds, no icon and no bar" % n)
+    for _ in range(4):
+        af.cast(AB)
+    af.M.proc("Barrage de projectiles", 400588)
+    af.M.advance(0.5)
+    barrage = [f for f in hud.procs.values() if f["def"].key == "barrage"][0]
+    low = [c._points[1][5] for c in hud.heatCrystals.values()]
+    high = [c._points[1][5] for c in hud.crystals.values()]
+    check(af.S.stacks == 4 and af.S.heat == 3 and barrage.on is True and arc.on is True and max(low) < 0 < min(high),
+          "4 charges above, 3 stacks below and Missile Barrage on the right, all at the same time")
+    af.M.resetCalls()
+    af.M.ops = 0
+    af.M.advance(5)
+    print("        everything lit: %.1f display operations per frame" % (af.M.ops / 100))
+    check(af.M.ops / 100 < 45, "everything lit: fewer than 45 display operations per frame")
+    wide = arc.lit._w
+    af.M.advance(4)
+    check(arc.lit._w < wide - 25 and arc.lit._h == arc.unlit._h and arc.lit._points[1][1] == "RIGHT", "the arc empties from left to right")
+    af.run('Mock.ns.SetZone("heat", "form", "both")')
+    af.M.advance(0.5)
+    check(arc._shown is True and arc.time._text == "" and pyro._shown is True and pyro.time._text != "",
+          "form \"both\" at 3 stacks: the arc, and the Pyroblast icon with the seconds")
+    af.run('Mock.ns.SetZone("heat", "form", "icon")')
+    af.M.advance(0.5)
+    check(arc._shown is False and pyro._shown is True and hud.heatBar._alpha == 1, "form \"icon\": the crystals, the bar and the icon")
+    af.run('Mock.ns.SetZone("heat", "form", "arc")')
+    af.run(NO_HEAT)
+    af.cast(11366, 1.0)
+    check(af.S.heat == 0 and arc._shown is False and fires() == 0 and barrage.on is True, "Pyroblast: the arc goes away, the rest stays")
+    no_errors(af, "Arcane Fire")
+
+    print("Heating Up: Fire Blast at 3 stacks restarts the timer")
+    FIREBLAST = 2136
+    left = lambda q: q.S.heatExpire - q.M.now
+    RESTART = 'Mock.auras["Échauffement"].expirationTime = Mock.now + 20; '
+    fb = fire_mage()
+    fb.run(HEAT_AURA % 3)
+    fb.M.advance(12.0)
+    check(fb.S.heat == 3 and abs(left(fb) - 8) < 0.5, "3 stacks, 12 s later: 8 s left")
+    fb.run(RESTART)
+    fb.cast(FIREBLAST, 0.5)
+    check(abs(left(fb) - 19.5) < 0.3 and fb.ns.Hud.heatArc.time._text == "19", "Fire Blast: 20 s again, on the arc too")
+    fb.M.advance(12.0)
+    check(fb.S.heat == 3 and abs(left(fb) - 7.5) < 0.3, "the stacks outlive their first 20 s, with the right time left")
+    fb.M.setCombat(False)
+    fb.M.advance(0.5)
+    check(fb.ns.db.learn.heatRestart is True and "relance leur minuteur : oui" in fb.ns.Diag.Report(),
+          "out of combat the aura agrees: confirmed, and written in /arc diag")
+    no_errors(fb, "Fire Blast restarts the timer")
+
+    def unmoved(q):
+        """A fight that ends with the stacks still up, after a Fire Blast that did not restart their timer."""
+        q.run(NO_HEAT)
+        q.M.advance(1.0)
+        q.fight()
+        q.run(HEAT_AURA % 3)
+        q.M.advance(8.0)
+        q.cast(FIREBLAST, 3.0)
+        during = left(q)
+        q.M.setCombat(False)
+        q.M.advance(0.5)
+        return during
+
+    nb = fire_mage()                                        # a client where Fire Blast does not restart it
+    during = unmoved(nb)
+    check(during > 16 and abs(left(nb) - 8.5) < 0.6 and nb.ns.db.learn.heatRestart is None,
+          "out of combat the aura disagrees: the timer is right again, but one Fire Blast (resisted, maybe) proves nothing")
+    check(unmoved(nb) > 16 and nb.ns.db.learn.heatRestart is None, "a second one: still not enough")
+    unmoved(nb)
+    check(nb.ns.db.learn.heatRestart is False and abs(unmoved(nb) - 9) < 0.6,
+          "three in a row: learned, Fire Blast no longer restarts the timer")
+    for _ in range(4):
+        unmoved(fb)
+    check(fb.ns.db.learn.heatRestart is True, "a client that has restarted it once: resisted Fire Blasts never undo that")
+    no_errors(nb, "Fire Blast does not restart the timer")
+
+    pl = fire_mage()                                        # 3 stacks before the fight, Fire Blast starts it
+    pl.M.setCombat(False)
+    pl.run(HEAT_AURA % 3)
+    pl.M.advance(10.0)
+    pl.cast(FIREBLAST, 0.15)                                # the aura is still read as it was before the cast
+    pl.run(RESTART)
+    pl.fight()
+    pl.M.advance(1.0)
+    check(pl.S.heat == 3 and left(pl) > 18 and pl.ns.db.learn.heatRestart is None,
+          "Fire Blast as the pulling spell: 20 s again, and nothing wrong learned from the late aura")
+    two = fire_mage()
+    two.run(HEAT_AURA % 2)
+    two.M.advance(8.0)
+    end = two.S.heatExpire
+    two.cast(FIREBLAST, 0.5)                                # (resisted: no new stack)
+    check(two.S.heat == 2 and two.S.heatExpire == end, "Fire Blast below 3 stacks: the timer follows the count, not the cast")
+    no_errors(pl, "Fire Blast pull")
+
+    print("Blizzard's Cooldown Manager: its signals say when a buff arrives, changes or goes")
+    MANAGER = 'Mock.manager(Mock.MAGE_ICONS); '
+    PROCS = ('Mock.procLog = {}; Mock.ns:On("PROC", function(k) Mock.procLog[#Mock.procLog + 1] = "+" .. k end); '
+             'Mock.ns:On("PROC_END", function(k) Mock.procLog[#Mock.procLog + 1] = "-" .. k end)')
+    CLEAR_LOGS = "for k in pairs(Mock.heatLog or {}) do Mock.heatLog[k] = nil end; for k in pairs(Mock.procLog or {}) do Mock.procLog[k] = nil end"
+
+    def followed_mage(pre="", run=PROCS):
+        q = fire_mage(MANAGER + pre)
+        q.run("local l = Mock.ns.db.learn; l.abRef, l.abStep, l.costTracks = 4, 1, true")   # (Arcane Blast's cost: known)
+        q.run(run)
+        q.run(CLEAR_LOGS)
+        return q
+
+    def heats(q):
+        return list(q.M.heatLog.values())
+
+    def procs(q):
+        return list(q.M.procLog.values())
+
+    PYRO_CAST = 'Mock.auras["Échauffement"] = nil; Mock.cast(11366)'
+    for pre, label in (("", "manager first"), ("Mock.managerLast = true; ", "addon first")):
+        m = followed_mage(pre)
+        for n in (1, 2, 3):
+            m.M.heatUp(1)
+            m.M.advance(0.1)
+            check(m.S.heat == n and m.S.heatSource == "manager" and abs(left(m) - 19.9) < 0.06,
+                  "%s: stack %d counted from the signal, 20 s left" % (label, n))
+            m.M.advance(3.0)
+        m.run("Mock.freezeCasts(0.6); " + PYRO_CAST)
+        m.M.advance(2.0)
+        check(heats(m) == [1, 2, 3, 0] and procs(m) == ["+heat", "-heat"],
+              "%s: the Pyroblast ends them, a late cast time does not bring them back" % label)
+        no_errors(m, "signals, " + label)
+
+    pm = followed_mage()
+    pm.M.heatUp(1)
+    pm.M.advance(1.0)
+    pm.cast(POM, 0.5)
+    pm.M.heatUp(1)
+    pm.M.advance(0.1)
+    two = pm.S.heat
+    pm.M.heatUp(1)
+    pm.M.advance(0.1)
+    check(pm.S.pom.active and two == 2 and pm.S.heat == 3 and procs(pm)[-1] == "+heat",
+          "stacks gained under Presence of Mind, when Pyroblast's cast time says nothing: counted at once")
+    no_errors(pm, "stacks under Presence of Mind")
+
+    # a critical Fire Blast gives two stacks at once
+    for before, after in ((0, 2), (1, 3), (2, 3)):
+        for lag, within in ((0, 0.2), (0.25, 0.45), (0.6, 0.9)):
+            cr = followed_mage()
+            for _ in range(before):
+                cr.M.heatUp(1)
+                cr.M.advance(1.0)
+            sounds = len(cr.sound_files())
+            cr.run("Mock.freezeCasts(%s); Mock.heatUp(2)" % lag)
+            cr.M.advance(within)
+            count = cr.S.heat
+            cr.M.advance(2.0)
+            check(count == after and cr.S.heat == after and abs(left(cr) - (20 - 2.0 - within)) < 0.06
+                  and len(cr.sound_files()) == sounds + (after == 3),
+                  "critical Fire Blast at %d stack(s), a single signal, cast time %.2f s late: %d, 20 s left" % (before, lag, after))
+    no_errors(cr, "critical Fire Blast")
+    ts = followed_mage()
+    ts.M.heatUp(1)
+    ts.M.advance(1.0)
+    ts.run("Mock.freezeCasts(0.6); Mock.heatUp(1); Mock.heatUp(1)")
+    ts.M.advance(0.1)
+    check(ts.S.heat == 3, "two signals at the same instant: two stacks")
+    me = followed_mage("Mock.managerTwice = true; ")
+    me.M.target = False
+    me.M.fire("PLAYER_TARGET_CHANGED")
+    me.M.advance(0.2)
+    me.M.heatUp(1)
+    me.M.advance(1.0)
+    me.run("Mock.freezeCasts(0.6); Mock.heatUp(1)")
+    me.M.advance(0.1)
+    check(me.S.heat == 2, "the player targets themselves, everything is said twice: one stack")
+    early = followed_mage()
+    early.M.heatUp(1)
+    early.M.advance(2.0)
+    early.run('Mock.auras["Échauffement"].applications = 2')   # the cast time moves first, the signal comes after
+    early.M.fire("SPELL_UPDATE_USABLE")
+    early.M.advance(0.1)
+    seen = early.S.heat
+    early.run('Mock.auras["Échauffement"].expirationTime = Mock.now + 20; Mock.freezeCasts(0.6); Mock.fire("UNIT_AURA", "player", {})')
+    early.M.advance(0.1)
+    check(seen == 2 and early.S.heat == 2 and left(early) > 19.8,
+          "the cast time shows the stack before its signal comes: counted once, 20 s left")
+    no_errors(early, "cast time before the signal")
+
+    fb = followed_mage()
+    for _ in range(3):
+        fb.M.heatUp(1)
+        fb.M.advance(4.0)
+    fb.cast(FIREBLAST, 0.1)                                 # the game says nothing: nothing restarted
+    kept = left(fb)
+    fb.M.advance(1.0)
+    fb.M.cast(FIREBLAST)
+    fb.M.heatUp(1)
+    fb.M.advance(0.1)
+    check(abs(kept - 15.9) < 0.06 and abs(left(fb) - 19.9) < 0.06 and fb.S.heat == 3 and fb.ns.db.learn.heatRestart is True,
+          "Fire Blast at 3 stacks: the timer restarts when the manager says so, not before")
+    fb.M.advance(19.95)
+    fb.M.expire()
+    fb.M.advance(0.1)
+    check(fb.S.heat == 0 and heats(fb) == [1, 2, 3, 0], "the stacks end when the game removes them")
+    no_errors(fb, "restart seen by the manager")
+
+    for first in ("false", "true"):
+        ps = followed_mage("Mock.auraFirst = %s; " % first)
+        for _ in range(2):
+            ps.M.heatUp(1)
+            ps.M.advance(1.0)
+        ps.run("Mock.freezeCasts(0.6); " + PYRO_CAST)
+        ps.M.advance(0.1)
+        ps.M.heatUp(1)                                      # a Fireball critical right behind the Pyroblast
+        ps.M.advance(2.0)
+        check(heats(ps) == [1, 2, 0, 1] and ps.S.heat == 1,
+              "a new stack right after a Pyroblast (aura before the cast: %s): 1, without going through 2" % first)
+        ps.run('Mock.auras["Échauffement"] = { spellId = 400624, applications = 1, duration = 20, expirationTime = Mock.now + 20, instance = 9 }; '
+               'Mock.freezeCasts(0.6); Mock.fire("UNIT_AURA", "player", {})')
+        ps.M.advance(0.1)
+        check(heats(ps) == [1, 2, 0, 1, 2], "the game replaces the aura by a new one at the same instant: a change, not an end")
+        no_errors(ps, "stack behind a Pyroblast")
+
+    for name, aura, key in (("Barrage de projectiles", 400589, "barrage"), ("Idées claires", 12536, "clear")):
+        pr = followed_mage()
+        pr.M.proc(name, aura)
+        pr.M.advance(9.0)
+        old = pr.S[key].expire - pr.M.now
+        pr.M.proc(name, aura)
+        pr.M.advance(0.1)
+        check(abs(old - 6) < 0.06 and abs(pr.S[key].expire - pr.M.now - 14.9) < 0.06 and procs(pr) == ["+" + key],
+              "%s won again while it is up: its 15 s restart, without a second alert" % name)
+        pr.M.costLag = 0.6
+        pr.cast(AM if key == "barrage" else FIREBALL, 0.1)
+        check(not pr.S[key].active, "%s spent: gone at once" % name)
+        pr.M.advance(1.5)
+        check(procs(pr) == ["+" + key, "-" + key], "and a cost updated late does not light it again")
+        pr.M.proc(name, aura)
+        pr.M.advance(15.05)
+        pr.M.expire()
+        pr.M.advance(0.1)
+        check(procs(pr)[2:] == ["+" + key, "-" + key], "run out: gone with the aura")
+        no_errors(pr, name)
+
+    for first in ("false", "true"):
+        for same in (True, False):
+            ch = followed_mage("Mock.auraFirst = %s; Mock.costLag = 0.6; " % first)
+            ch.run('Mock.stackLog = {}; Mock.ns:On("STACKS", function(n) Mock.stackLog[#Mock.stackLog + 1] = n end)')
+            opened = ch.M.now
+            ch.M.newAuraEachCast = not same
+            for n in range(4):
+                ch.cast(AB, 1.5)
+            check(list(ch.M.stackLog.values()) == [1, 2, 3, 4] and abs(ch.S.stacksExpire - opened - 18) < 0.06,
+                  "Arcane Blast ×4 (aura before the cast: %s, new aura each time: %s): 1, 2, 3, 4, one window" % (first, not same))
+            ch.M.costLag = 1.4                              # (longer than the addon allows for)
+            ch.run('Mock.freezeCosts(); Mock.auras["Déflagration des Arcanes"] = nil; Mock.fire("UNIT_AURA", "player", {})')
+            ch.M.advance(0.1)
+            gone = ch.S.stacks
+            ch.M.advance(2.0)
+            check(gone == 0 and ch.S.costCount and list(ch.M.stackLog.values())[4:] == [0], "charges removed by the game: gone at once, and for good")
+            ch.cast(AB, 0.1)
+            check(ch.S.stacks == 1 and ch.S.stacksExpire - ch.M.now > 17.8, "the next Arcane Blast opens a new window")
+            no_errors(ch, "charges followed by the manager")
+    late = followed_mage()
+    late.cast(AB, 1.0)
+    late.run('Mock.auras["Déflagration des Arcanes"].expirationTime = Mock.now + 40')
+    late.M.advance(18.0)
+    check(late.S.stacks == 1 and late.S.stacksExpire is None, "charges still up after their 18 s: kept, without a timer")
+
+    hd = followed_mage()
+    hd.M.heatUp(1)
+    hd.M.proc("Barrage de projectiles", 400589)
+    hd.M.advance(1.0)
+    hd.M.showManager(False)                                 # its icons stay lit, but no longer mean anything
+    hd.M.advance(0.5)
+    hd.M.heatUp(1)
+    hd.M.advance(0.3)
+    check(hd.S.heat == 2 and hd.S.heatSource == "casttime", "manager hidden during the fight: stacks read from the cast time again")
+    hd.cast(AM, 1.0)
+    check(not hd.S.barrage.active, "and a spent Missile Barrage goes, although its frozen icon is still lit")
+    hd.M.showManager(True)
+    hd.M.advance(1.0)
+    hd.M.heatUp(1)
+    hd.M.advance(0.1)
+    check(hd.S.heat == 3 and hd.S.heatSource == "manager", "shown again: its signals count again")
+    no_errors(hd, "manager hidden")
+    nc = followed_mage("Mock.costAware = false; ")          # nothing left to see that it was spent, but the cast itself
+    nc.M.proc("Barrage de projectiles", 400589)
+    nc.M.advance(1.0)
+    nc.M.showManager(False)
+    nc.M.advance(0.5)
+    lit = nc.S.barrage.active
+    nc.cast(AM, 0.1)
+    check(lit and not nc.S.barrage.active, "hidden, and costs that say nothing: Arcane Missiles spend the proc")
+    no_errors(nc, "hidden, without costs")
+
+    rb = followed_mage()
+    rb.M.heatUp(1)
+    rb.M.advance(1.0)
+    hooks = rb.M.hooks
+    for _ in range(5):
+        rb.M.rebuildManager()                               # a full update: the icons change places, without a signal
+        rb.M.advance(0.5)
+    check(heats(rb) == [1] and procs(rb) == [], "the manager makes its icons again: nothing moves")
+    rb.M.heatUp(1)
+    rb.M.proc("Barrage de projectiles", 400589)
+    rb.M.advance(0.2)
+    check(rb.S.heat == 2 and procs(rb) == ["+barrage"], "an icon that changed places speaks for the buff it now shows")
+    check(rb.M.hooks == hooks and hooks == 12, "each icon is listened to once (4 icons, 3 methods)")
+    rb.run('Mock.auras["Échauffement"] = nil')
+    rb.M.rebuildManager()
+    rb.M.advance(0.3)
+    check(rb.S.heat == 0, "stacks that ended without a signal: the icon that went off says it")
+    no_errors(rb, "icons made again")
+
+    df = followed_mage("Mock.managerDeaf = true; ")
+    df.M.heatUp(2)
+    df.M.advance(0.3)
+    check(df.S.heat == 2 and df.S.heatSource == "casttime" and not df.ns.db.learn.checks.signals,
+          "a client that gives no signal: the cast time counts the stacks, as before")
+    df.run(PYRO_CAST)
+    df.M.advance(1.5)
+    check(heats(df) == [2, 0], "and the Pyroblast ends them")
+    no_errors(df, "no signals")
+
+    pull = Game(pre="Mock.spells[11366].known = true; " + MANAGER)
+    pull.buffed()
+    pull.M.advance(2.0)
+    pull.run('Mock.heatUp(1); Mock.cast(400574); Mock.setCombat(true)')   # seen, then hidden, before the addon's next pass
+    pull.M.advance(0.3)
+    check(pull.S.heat == 1 and pull.S.stacks == 1, "the pulling spell's stack and charge are read before combat hides them")
+    no_errors(pull, "pull")
+    pull = Game(pre="Mock.spells[11366].known = true; " + MANAGER)
+    pull.buffed()
+    pull.M.advance(2.0)
+    pull.run('Mock.auras["Déflagration des Arcanes"] = { spellId = 400574, applications = 1, duration = 18, expirationTime = Mock.now + 18 }; '
+             'Mock.dispatch("UNIT_SPELLCAST_SUCCEEDED", "player", "Cast-3-0", 400574); Mock.setCombat(true); Mock.fire("UNIT_AURA", "player", {})')
+    pull.M.advance(0.3)
+    check(pull.S.stacks == 1, "cast before combat hides the auras, signalled after: one charge, not two")
+    pull.M.setCombat(False)
+    pull.M.advance(2.0)
+    pull.run('Mock.heatLog = {}; Mock.ns:On("HEAT", function(n) Mock.heatLog[#Mock.heatLog + 1] = n end); '
+             'Mock.auras["Échauffement"] = { spellId = 400624, applications = 2, duration = 20, expirationTime = Mock.now + 20 }')
+    pull.M.advance(4.0)                                     # out of combat, the aura is read before its signal comes
+    pull.run('Mock.fire("UNIT_AURA", "player", {})')
+    pull.run('Mock.auras["Échauffement"].expirationTime = Mock.now + 20; Mock.fire("UNIT_AURA", "player", {})')
+    pull.M.advance(0.5)
+    check(heats(pull) == [2], "out of combat, the aura gives the count: a signal adds nothing to it")
+    no_errors(pull, "out of combat")
+    for first in ("false", "true"):                         # the pulling Arcane Blast, whichever event comes first
+        for manager in ("", MANAGER):
+            for before in (0, 1):
+                for gap in (0, 0.1):
+                    pb = Game(pre="Mock.auraFirst = %s; %s" % (first, manager))
+                    pb.buffed()
+                    pb.M.advance(2.0)
+                    if before:
+                        pb.cast(AB, 3.0)
+                    pb.M.cast(AB)
+                    pb.M.advance(gap)
+                    pb.fight()
+                    pb.M.advance(0.5)
+                    check(pb.S.stacks == before + 1, "pulling with Arcane Blast at %d charge(s) (aura first: %s, manager: %s, combat %.1f s later): %d"
+                          % (before, first, bool(manager), gap, before + 1))
+    split = Game()                                          # the aura is read, combat starts, and only then comes the cast
+    split.buffed()
+    split.M.advance(2.0)
+    split.run('Mock.auras["Déflagration des Arcanes"] = { spellId = 400574, applications = 1, duration = 18, expirationTime = Mock.now + 18 }; '
+              'Mock.fire("UNIT_AURA", "player", {})')
+    split.M.advance(0.1)
+    split.run('Mock.setCombat(true); Mock.fire("UNIT_SPELLCAST_SUCCEEDED", "player", "Cast-3-0", 400574)')
+    split.M.advance(0.5)
+    check(split.S.stacks == 1, "charge read, then combat, then the cast event: one charge")
+    slow = followed_mage()
+    slow.M.heatUp(3)
+    slow.M.advance(1.0)
+    slow.M.cast(11366)                                      # the cast is known, its effect on the aura comes later
+    slow.M.advance(0.3)
+    slow.run(NO_HEAT)
+    slow.M.advance(1.0)
+    check(heats(slow)[-2:] == [3, 0], "Pyroblast, its stacks removed 0.3 s later: they do not come back in between")
+    no_errors(slow, "late removal")
+
+    import random
+    for seed in range(12):                                  # a long random fight, against what the game knows
+        rnd = random.Random(seed)
+        rf = followed_mage("Mock.auraFirst = %s; Mock.managerLast = %s; Mock.costLag = %s; " % (
+            rnd.choice(("true", "false")), rnd.choice(("true", "false")), rnd.choice(("0", "0.3", "0.6"))))
+        wrong, steps = [], 0
+        for _ in range(150):
+            what = rnd.choice(("fire", "fire", "crit", "pyro", "ab", "ab", "am", "barrage", "clear", "pom", "rebuild", "wait"))
+            pom = rf.S.pom.active
+            rf.run("Mock.freezeCasts(%s)" % rnd.choice((0, 0.2, 0.6)))
+            if what == "fire" or (what == "crit" and pom):   # (two at once cannot be told under Presence of Mind)
+                rf.M.heatUp(1)
+            elif what == "crit":
+                rf.M.heatUp(2)
+            elif what == "pyro":
+                rf.run(PYRO_CAST)
+            elif what in ("ab", "am", "pom"):
+                rf.M.cast({"ab": AB, "am": AM, "pom": POM}[what])
+            elif what == "barrage":
+                rf.M.proc("Barrage de projectiles", 400589)
+            elif what == "clear":
+                rf.M.proc("Idées claires", 12536)
+            elif what == "rebuild":
+                rf.M.rebuildManager()
+            for _ in range(rnd.choice((6, 10, 30))):
+                rf.M.advance(0.2)
+                rf.M.expire()
+            rf.M.advance(0.1)
+            steps += 1
+            truth = rf.run('local h, b = Mock.auras["Échauffement"], Mock.auras["Déflagration des Arcanes"]; '
+                           'return h and h.applications or 0, h and h.expirationTime or 0, b and b.applications or 0, '
+                           'Mock.auras["Barrage de projectiles"] and Mock.auras["Barrage de projectiles"].expirationTime or 0, '
+                           'Mock.auras["Idées claires"] and Mock.auras["Idées claires"].expirationTime or 0')
+            shown = (rf.S.heat, rf.S.heatExpire or 0, rf.S.stacks,
+                     rf.S.barrage.active and (rf.S.barrage.expire or -1) or 0, rf.S.clear.active and (rf.S.clear.expire or -1) or 0)
+            if any(abs(a - b) > 0.11 for a, b in zip(truth, shown)):
+                wrong.append((what, truth, shown))
+        check(not wrong, "random fight %d: %d steps, stacks, charges, procs and timers all as in the game%s"
+              % (seed, steps, wrong and "; %d wrong, first: %s" % (len(wrong), wrong[0]) or ""))
+        no_errors(rf, "random fight %d" % seed)
+
+    busy = followed_mage()                                  # a signal every second or so, as in a real fight
+    busy.M.resetCalls()
+    for _ in range(10):
+        busy.M.heatUp(1)
+        busy.cast(AB, 0.5)
+        busy.M.proc("Barrage de projectiles", 400589)
+        busy.M.advance(0.5)
+    calls = busy.M.totalCalls() / 10.0
+    print("        manager followed, two signals per second: %.0f game calls per second" % calls)
+    check(calls < 80, "manager followed: still fewer than 80 game calls per second")
+    no_errors(busy, "busy fight")
+
+    print("Blizzard's Cooldown Manager: what the player is told")
+    st = followed_mage()
+    st.M.advance(4.0)
+    check(st.chat() == [], "manager on: nothing in the chat")
+    st.slash("")
+    note = st.ns.Options.ManagerText()
+    check("est actif" in note, "the settings say that it is on")
+    report = st.ns.Diag.Report()
+    check("heat=" in report and "signaux du gestionnaire" in report, "/arc diag lists the signals received")
+    st.M.managerOn = False
+    st.M.showManager(False)
+    st.M.advance(1.0)
+    said = lambda q: [line for line in q.chat() if "gestionnaire" in line]
+    check(said(st) == [], "turned off during a fight: said at the next one")
+    for _ in range(3):
+        st.M.setCombat(False)
+        st.M.advance(2.0)
+        st.M.setCombat(True)
+        st.M.advance(4.0)
+    check(len(said(st)) == 1 and "/console cooldownViewerEnabled 1" in said(st)[0],
+          "turned off: said once in the chat, with the way to turn it on")
+    st.run("Settings = Settings or {}; Settings.ADVANCED_OPTIONS_CATEGORY_ID = 12")
+    check("Options > Avancées > Activer le gestionnaire de temps de recharge" in st.ns.Options.ManagerText()[0],
+          "or where it is in the game's options, if they have that page")
+    st.M.managerOn = True
+    st.M.advance(0.5)
+    check("Mode Édition > Bonus suivis > Visibilité" in st.ns.Options.ManagerText()[0], "hidden by Edit Mode: the settings say where to show it")
+    st.M.showManager(True)
+    for on in (True, False):
+        st.M.showManager(on)
+        st.M.managerOn = on
+        st.M.setCombat(False)
+        st.M.advance(2.0)
+        st.M.setCombat(True)
+        st.M.advance(4.0)
+    check(len(said(st)) == 2, "back on, then off again: said once more")
+    st.M.setCombat(False)
+    st.M.managerOn = True
+    st.run("BuffIconCooldownViewer.visibleSetting = 1")
+    st.M.advance(2.0)
+    check("est actif" in st.ns.Options.ManagerText(), "shown in combat only: that is enough")
+    pt = Game(pre="Mock.spells[11366].known = true; Mock.manager({ Mock.MAGE_ICONS[1], Mock.MAGE_ICONS[4] })")
+    pt.fight()
+    pt.M.advance(4.0)
+    check(len(said(pt)) == 1 and "ne suit pas : Barrage de projectiles, Idées claires." in said(pt)[0]
+          and "/cdm > Bonus suivis" in said(pt)[0], "two procs are not tracked: named in the chat, with where to add them")
+    pt.run("BuffBarCooldownViewer = { visibleSetting = 2, GetChildren = function() end, IsVisible = function() return false end }")
+    pt.M.advance(1.0)
+    check("ne suit pas" in pt.ns.Options.ManagerText()[0], "and hiding the empty bars does not change what is wrong")
+    nm = Game()
+    nm.fight()
+    nm.M.advance(4.0)
+    check(nm.chat() == [] and nm.ns.Options.ManagerText() is None, "no Cooldown Manager in this client: nothing is said")
+    wa = Game(pre='Mock.class = "WARRIOR"; ' + MANAGER)
+    wa.slash("demo")
+    check(wa.ns.Options.ManagerText() is None, "another class trying the demo: nothing is said about it")
+    for q, label in ((st, "manager on and off"), (pt, "two procs missing"), (nm, "no manager")):
+        no_errors(q, label)
 
     print("Translations: every string has its French version")
     used, unknown = locale_keys_used()

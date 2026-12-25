@@ -7,7 +7,9 @@
 --   * the mana cost announced by the game: free Arcane Missiles = Missile Barrage,
 --     everything free = Clearcasting, and the cost of Arcane Blast, compared with that of Frostbolt, gives
 --     the exact number of charges (the extra cost per charge is learned out of combat);
---   * the action button glow (SPELL_ACTIVATION_OVERLAY_GLOW_SHOW).
+--   * the action button glow (SPELL_ACTIVATION_OVERLAY_GLOW_SHOW);
+--   * first of all, when it is on screen, Blizzard's Cooldown Manager, which says when a buff it tracks arrives,
+--     changes or goes (see onSignal). The rest is the fallback.
 -- Arcanum only displays; it advises nothing and casts nothing.
 local ADDON, ns = ...
 local S = ns.Secret
@@ -87,8 +89,16 @@ end
 ns:On("SPELLS", staleAll)
 local stacksChangedAt = -100   -- GetTime() of the last change in the charge count
 local heatChangedAt = -100     -- GetTime() of the last change in the Heating Up stack count
+local heatIconRight = false     -- the Cooldown Manager icon has shown the current stacks, and nothing contradicts it
+local heatProbe               -- { at, kept, restarted }: both possible ends of the 3 stacks (see restartHeat)
+local pyroSpent               -- { at, from, followed, gone }: the last time the stacks ended, by a Pyroblast most often:
+                              -- how many there were, whether the cast time has followed since, and whether the
+                              -- Cooldown Manager has said they were gone (see staleHeat)
 local pendingBlast            -- { at, from }: an Arcane Blast cast while auras were readable, not counted yet
 local blastTruth = {}         -- { n, expire }: the charges last read from the aura
+local blastShownAt = -100     -- when a new charge last showed by itself: read from the aura, or signalled by the manager
+local heatSignalAt = -100     -- when it last said that Heating Up arrived or changed
+local heatRaisedAt = -100     -- when the cast time last showed more stacks than had been counted
 
 State.overlay = overlay
 
@@ -272,18 +282,52 @@ local function overlayed(key)
 end
 
 -- ------------------------------------------------------------------ Cooldown Manager
--- Blizzard's Cooldown Manager (Options > Gameplay Enhancements) sees your buffs in combat. If a proc is
--- in its "Tracked Buffs", its icon answers IsActive() in plain: Arcanum reads it, without modifying anything.
+-- Blizzard's Cooldown Manager, the game's own tracker, sees your buffs in combat. From the icon of a proc in its
+-- "Tracked Buffs", Arcanum learns two things, without modifying anything:
+--   * whether the buff is on: IsActive() answers in plain;
+--   * the moment it arrives, changes (one more stack, or its time restarted) or goes: the manager then calls a
+--     method of the icon, and Arcanum is told of the call (see onSignal).
+-- How many stacks there are and how long they have left stay hidden: Arcanum counts them from those signals.
+-- A manager that is not on screen is frozen: its icons still answer, but with the last thing they showed. They
+-- are not read then.
 local CDM_VIEWERS = { "BuffIconCooldownViewer", "BuffBarCooldownViewer" }
-local CDM_KEYS = { "barrage", "clear", "power", "pom", "heat" }
+local CDM_KEYS = { "barrage", "clear", "power", "pom", "heat", "blast" }
+local SIGNALS = {
+  TriggerAuraAppliedAlert = "applied", OnUnitAuraUpdatedEvent = "updated", TriggerAuraRemovedAlert = "removed",
+}
 local cdmKey = {}      -- [cooldownID] = key, or false
 local cdm = {}         -- [key] = true / false, re-read on every scan (five per second at most)
 local cdmStacks = {}   -- [key] = stack count read from the icon's Applications/Count text, if readable
 local cdmMiss = {}     -- [cooldownID] = when the icon last gave no spell id (asked again a few seconds later)
 local cdmGone = {}     -- [key] = since when the icon has said "inactive"
 local cdmSeen = {}     -- [key] = true if the icon has already shown as active (proof that it is kept up to date)
+local cdmHeard = {}    -- [key] = signals received from the icon since the interface loaded
+local cdmLast = {}     -- [key] = { at, kind, id }: the last of them
+local watched = setmetatable({}, { __mode = "k" })   -- [icon] = true: its signals reach Arcanum
 State.cdm = cdm
 State.cdmStacks = cdmStacks
+State.cdmHeard = cdmHeard
+
+-- The icons are Blizzard's, and handle values addons may not touch: nothing is ever written in them. The manager
+-- keeps its icons and gives them another buff when its layout changes, so each icon is watched once, whatever it
+-- shows, and says itself which buff it is about when it signals.
+local onSignal   -- (defined below, once the counts can be changed)
+local function watch(f)
+  if watched[f] or type(hooksecurefunc) ~= "function" then return end
+  watched[f] = true
+  for method, kind in pairs(SIGNALS) do
+    if type(f[method]) == "function" then
+      pcall(hooksecurefunc, f, method, function(icon)
+        local ok, err = pcall(onSignal, icon, kind)
+        if not ok then ns.Report(err) end
+      end)
+    end
+  end
+end
+
+local function frozen(viewer)
+  return type(viewer.IsVisible) == "function" and S.Plain(S.Call(viewer.IsVisible, viewer)) == false
+end
 
 local function cdmKeyFor(cooldownID, f)
   local cached = cdmKey[cooldownID]
@@ -345,10 +389,11 @@ local function readIconStacks(f)
   return nil
 end
 
-local function readIcons(...)
+local function readIcons(live, ...)
   for i = 1, select("#", ...) do
     local f = select(i, ...)
-    if type(f) == "table" then
+    if type(f) == "table" then watch(f) end
+    if live and type(f) == "table" then
       local id = S.Num(f.cooldownID)
       if not id and type(f.GetCooldownID) == "function" then id = S.Num((S.Call(f.GetCooldownID, f))) end
       local key = id and cdmKeyFor(id, f)
@@ -383,7 +428,7 @@ local function scanCDM(now)
   for _, name in ipairs(CDM_VIEWERS) do
     local viewer = _G[name]
     if type(viewer) == "table" and type(viewer.GetChildren) == "function" then
-      pcall(readIcons, viewer:GetChildren())
+      pcall(readIcons, not frozen(viewer), viewer:GetChildren())
     end
   end
   for _, k in ipairs(CDM_KEYS) do
@@ -392,11 +437,24 @@ local function scanCDM(now)
   end
 end
 
--- true: the icon is active; false: inactive for half a second (and trustworthy); nil: nothing to learn from it.
+-- Is this buff followed by the manager, signals included? Its icon is on screen, and its signals have been heard.
+local function followed(key)
+  return cdm[key] ~= nil and cdmHeard[key] ~= nil
+end
+
+-- true: the icon is active; false: inactive (for half a second, unless its signals are heard: it is then known to
+-- be up to date); nil: nothing to learn from it.
 local function cdmSays(key, now)
   if cdm[key] == true then return true end
-  if cdm[key] == false and cdmSeen[key] and cdmGone[key] and now - cdmGone[key] >= 0.5 then return false end
+  if cdm[key] == false and cdmSeen[key]
+    and (cdmHeard[key] or (cdmGone[key] and now - cdmGone[key] >= 0.5)) then return false end
   return nil
+end
+
+-- For a buff known from its cast (Arcane Power, Presence of Mind): the icon may lag behind the cast, or not be
+-- updated at all. "Inactive" therefore only ends a buff the icon has shown as active since that cast.
+local function cdmEnds(p, key, now)
+  return p.source == "manager" and cdmSays(key, now) == false
 end
 
 -- ------------------------------------------------------------------ procs
@@ -441,6 +499,8 @@ local function updateClear(now)
     setProc(p, "clear", true, "manager", nil, nil, now)
     if p.expire and now >= p.expire then p.expire = nil end
     p.seen = now
+  elseif followed("clear") then
+    setProc(p, "clear", false)            -- (the costs take a moment to come back once the proc is spent)
   elseif free == true then
     setProc(p, "clear", true, "cost", nil, nil, now)
     if p.expire and now >= p.expire then p.expire = nil end
@@ -479,6 +539,8 @@ local function updateBarrage(now)
   if icon == true then
     setProc(p, "barrage", true, "manager", nil, nil, now)
     p.seen = now
+  elseif followed("barrage") then
+    setProc(p, "barrage", false)          -- (the glow and the cost may still show the proc that was just spent)
   elseif byGlow or byCost then
     -- right after Arcane Missiles, the glow and the cost still show the proc that was just spent
     if settled then
@@ -508,8 +570,10 @@ local function updatePower(now)
     setProc(p, "power", true, "aura", expire, duration, now)
   elseif st == "down" then
     setProc(p, "power", false)
-  elseif cdmSays("power", now) ~= nil then
-    setProc(p, "power", cdmSays("power", now), "manager", nil, nil, now)
+  elseif cdmSays("power", now) == true then
+    setProc(p, "power", true, "manager", nil, nil, now)
+  elseif cdmEnds(p, "power", now) then
+    setProc(p, "power", false)
   elseif p.active and p.expire and now >= p.expire then
     setProc(p, "power", false)
   end
@@ -540,8 +604,10 @@ local function updatePom(now)
     p.expire = nil
   elseif st == "down" then
     setProc(p, "pom", false)
-  elseif cdmSays("pom", now) ~= nil then
-    setProc(p, "pom", cdmSays("pom", now), "manager", nil, nil, now)
+  elseif cdmSays("pom", now) == true then
+    setProc(p, "pom", true, "manager", nil, nil, now)
+  elseif cdmEnds(p, "pom", now) then
+    setProc(p, "pom", false)
   elseif p.active and p.since and now - p.since > 60 then
     setProc(p, "pom", false)
   end
@@ -557,6 +623,7 @@ local function setStacks(n, expire, source)
   if n ~= old then
     -- (a correction read from the cost changes nothing in the game: the cost has nothing new to follow)
     if source ~= "cost" then stacksChangedAt = GetTime() end
+    if source == "aura" and n > old then blastShownAt = GetTime() end
     ns:Fire("STACKS", n, old)
   end
 end
@@ -653,8 +720,16 @@ local function updateBlast(now)
       if now - pendingBlast.at <= 1.5 then countBlast(pendingBlast.at) end
       pendingBlast = nil
     end
+    local icon = nil   -- does the Cooldown Manager show charges? nil: it does not say
+    if followed("blast") then icon = cdm.blast end
     if State.stacks > 0 and State.stacksExpire and now >= State.stacksExpire then
-      setStacks(0, nil, "timer")
+      if icon ~= true then
+        setStacks(0, nil, "timer")
+      elseif now - State.stacksExpire >= 0.5 then
+        State.stacksExpire = nil   -- the window is still open: its end is not known
+      end
+    elseif icon == false and State.stacks > 0 and now - (lastCast.blast or -100) >= 0.5 then
+      setStacks(0, nil, "manager")   -- (not right after an Arcane Blast: its charge is counted before it shows)
     end
     -- Not right after an Arcane Blast or a change in charges (the cost takes a moment to follow). A zero
     -- cost (Clearcasting) says nothing.
@@ -663,7 +738,8 @@ local function updateBlast(now)
       local x = (ratio / l.abRef - 1) / l.abStep
       local n = math.floor(x + 0.5)
       State.costCount = x
-      if math.abs(x - n) < 0.2 and n >= 0 and n <= MAX_STACKS and n ~= State.stacks then
+      local possible = icon == nil or icon == (n > 0)   -- the icon is right about whether there are charges at all
+      if possible and math.abs(x - n) < 0.2 and n >= 0 and n <= MAX_STACKS and n ~= State.stacks then
         setStacks(n, State.stacksExpire, "cost")   -- window end kept if we know it
       end
     end
@@ -675,6 +751,8 @@ local function setHeat(n, expire, source)
   local old = State.heat
   State.heat = n
   State.heatExpire = n > 0 and expire or nil
+  if n == 0 then heatIconRight = false end
+  if n ~= old then heatProbe = nil end
   State.heatSource = source
   if n ~= old then
     if source ~= "casttime" then heatChangedAt = GetTime() end
@@ -703,6 +781,96 @@ local function heatSettled()
   return costsAt - math.max(lastCast.pyro or -100, heatChangedAt) >= GRACE
 end
 
+-- Right after the stacks end, the cast time and the Cooldown Manager icon may still show the ones that are gone. A
+-- reading taken before the cast, or less than `delay` after it and still showing that count (or the maximum: the
+-- last stack may have landed unseen), is not trusted. Any other count, 0 included, is news and counts at once.
+local function staleHeat(n, readAt, delay)
+  local spent = pyroSpent
+  if not spent or readAt - spent.at >= delay then return false end
+  return readAt < spent.at or n == nil or n == MAX_HEAT or (n == spent.from and n > 0)
+end
+
+-- Fire Blast adds a stack each time it deals damage. At 3 stacks the count does not move, so nothing the game
+-- announces shows it: the cast itself restarts the 20 seconds. Whether it really does is checked on each client:
+-- if the stacks are still there when the fight ends, their aura can be read again and tells which end was right
+-- (learn.heatRestart). One timer that did restart proves it. One that did not may just be a Fire Blast that was
+-- resisted: it takes three, and none that restarted, to conclude that this client does not.
+local function restartHeat(now)
+  local restarted = now + dur("heat")
+  heatProbe = { at = now, kept = heatProbe and heatProbe.kept or State.heatExpire, restarted = restarted }
+  if learn().heatRestart ~= false then
+    State.heatDur = dur("heat")
+    State.heatExpire = restarted
+  end
+end
+
+-- The end of the stacks, given the one their aura shows.
+local function checkRestart(expire, now)
+  local p = heatProbe
+  if not (p and expire and p.kept) then return expire end
+  local restarted, kept = math.abs(expire - p.restarted) < 1, math.abs(expire - p.kept) < 1
+  if now - p.at < 1.5 then
+    -- the aura may be read before it follows the cast (and combat may hide it right after): nothing learned yet
+    if kept and not restarted and learn().heatRestart ~= false then return p.restarted end
+    return expire
+  end
+  heatProbe = nil
+  local l = learn()
+  if restarted and not kept then   -- (both: too close to tell them apart)
+    l.heatRestart, l.heatKept = true, nil
+  elseif kept and not restarted and l.heatRestart ~= true then
+    l.heatKept = (l.heatKept or 0) + 1
+    if l.heatKept >= 3 then l.heatRestart = false end
+  end
+  return expire
+end
+
+-- The buff is over, says the Cooldown Manager.
+local function buffGone(key, now)
+  if key == "heat" then
+    if State.heat > 0 or not pyroSpent then pyroSpent = { at = now, from = State.heat, followed = false } end
+    pyroSpent.gone = true
+    setHeat(0, nil, "manager")
+  elseif key == "blast" then
+    setStacks(0, nil, "manager")
+  else
+    setProc(State[key], key, false)
+  end
+end
+
+-- Stacks followed by the Cooldown Manager: they are counted as they land (see onSignal), and it knows when they
+-- are over. What it does not say is when a hit gives two at once (a critical Fire Blast does): the cast time of
+-- Pyroblast shows it, so it is read again three times after each signal. More stacks than counted are believed at
+-- once: a late reading can only show fewer. Fewer are believed once the cast time has had time to follow.
+local LOOKS = { 0.1, 0.3, 0.75 }
+local function checkHeat(now, castN)
+  if not cdm.heat then
+    if State.heat > 0 then buffGone("heat", now) end
+    return
+  end
+  for _, delay in ipairs(LOOKS) do
+    local at = heatSignalAt + delay
+    if now >= at and costsAt < at then costsStale, State.dirty = true, true end
+  end
+  if State.heat == 0 then
+    -- on, but no signal said so (the icons were made again): counted from here. Not between a Pyroblast and the
+    -- signal that its stacks are gone.
+    if pyroSpent and not pyroSpent.gone and now - pyroSpent.at < 0.5 then return end
+    setHeat(math.max(1, castN or 1), now + dur("heat"), "manager")
+    return
+  end
+  if State.heatExpire and now >= State.heatExpire then State.heatExpire = nil end   -- still there: end unknown
+  local n = cdmStacks.heat and math.min(MAX_HEAT, cdmStacks.heat) or castN
+  if not n or n < 1 or n == State.heat then return end
+  if n > State.heat then
+    heatRaisedAt = now
+  elseif not cdmStacks.heat and not heatSettled() then
+    return
+  end
+  State.heatFixes = (State.heatFixes or 0) + 1
+  setHeat(n, State.heatExpire, "casttime")
+end
+
 local function updateHeat(now)
   if State.heat == 0 and not Spells.Known("pyro") then return end
   local l = learn()
@@ -715,6 +883,7 @@ local function updateHeat(now)
     local expire, duration = auraTimes("heat", a)
     State.heatDur = dur("heat")
     if duration and duration > 0 then State.heatDur = duration end
+    if n == State.heat then expire = checkRestart(expire, now) end
     setHeat(n, expire, "aura")
     if ratio and l.pyroRef and l.pyroRef > 0 and (not l.pyroRefKey or l.pyroRefKey == refKey) and heatSettled() then
       local red = 1 - ratio / l.pyroRef
@@ -743,19 +912,24 @@ local function updateHeat(now)
       local n = math.floor(x + 0.5)
       State.heatCastCount = x
       if math.abs(x - n) < 0.2 and n >= 0 and n <= MAX_HEAT then
-        -- Only guard against stale pre-Pyro max stacks right after casting Pyroblast.
-        if not (now - (lastCast.pyro or -100) < 0.5 and n == MAX_HEAT) then
+        if (pyroSpent and pyroSpent.followed) or not staleHeat(n, costsAt, GRACE) then
           castN = n
+          if pyroSpent then pyroSpent.followed = true end   -- the cast time has caught up with the Pyroblast
         end
       end
     end
+    if followed("heat") then return checkHeat(now, castN) end
     local icon = cdmSays("heat", now)
     local iconN = cdmStacks.heat
-    local glow = overlayed("pyro")
-    if now - (lastCast.pyro or -100) < 0.5 then
-      glow = nil
-      if iconN == MAX_HEAT then iconN = nil end
+    if icon == true and staleHeat(iconN, cdmScanned, 0.5) then icon, iconN = nil, nil end
+    -- "Inactive" only counts from an icon that has shown these stacks, and that the cast time does not contradict.
+    if icon == true then
+      heatIconRight = true
+    elseif icon == false and castN and castN > 0 then
+      heatIconRight = false
     end
+    local glow   -- (not asked right after a Pyroblast: the answer, kept for a second, could still show the spent stacks)
+    if now - (lastCast.pyro or -100) >= 0.5 then glow = overlayed("pyro") end
 
     if icon == true and iconN then
       -- 1. Cooldown Manager with readable stack count.
@@ -776,7 +950,11 @@ local function updateHeat(now)
           State.heatExpire = nil
         end
       elseif glow == true then
-        setHeat(MAX_HEAT, now + dur("heat"), "glow")
+        if State.heat < MAX_HEAT then
+          setHeat(MAX_HEAT, now + dur("heat"), "glow")
+        elseif State.heatExpire and now >= State.heatExpire then
+          State.heatExpire = nil
+        end
       elseif State.heat > 0 then
         setHeat(0, nil, "casttime")
       end
@@ -784,12 +962,12 @@ local function updateHeat(now)
       -- 3. Fallback when cast time is unavailable (e.g. Presence of Mind, or ratio not learned yet).
       if glow == true and State.heat < MAX_HEAT then
         setHeat(MAX_HEAT, now + dur("heat"), "glow")
-      elseif icon == false and State.heat > 0 then
+      elseif icon == false and heatIconRight and State.heat > 0 then
         setHeat(0, nil, "manager")
       elseif icon == true and State.heat == 0 then
         setHeat(1, now + dur("heat"), "manager")
       elseif State.heat > 0 and State.heatExpire and now >= State.heatExpire then
-        if icon == true then
+        if icon == true or glow == true then   -- still there: kept, without a timer
           State.heatExpire = nil
         else
           setHeat(0, nil, "timer")
@@ -799,12 +977,127 @@ local function updateHeat(now)
   end
 end
 
+-- ------------------------------------------------------------------ signals of the Cooldown Manager
+local UPDATE = {
+  barrage = updateBarrage, clear = updateClear, power = updatePower, pom = updatePom, heat = updateHeat, blast = updateBlast,
+}
+local leaving = {}   -- [key] = when the manager said that the buff was removed, until it is taken off
+
+-- A removed buff is taken off a moment later, by the next pass or by whatever happens next: if the game replaces
+-- it with a new one on the spot, it has changed, it has not gone.
+local function takeOff(now, sure)
+  for _, key in ipairs(CDM_KEYS) do
+    if leaving[key] then
+      leaving[key] = nil
+      if sure or not cdm[key] then buffGone(key, now) end
+    end
+  end
+end
+
+local function heatSignal(kind, now)
+  heatSignalAt = now
+  local n = 1
+  if kind == "updated" and State.heat == 0 and pyroSpent and not pyroSpent.gone and now - pyroSpent.at < 0.5 then
+    return   -- a stack that landed just before the Pyroblast: it was spent with the others
+  elseif kind == "updated" and State.heat > 0 then
+    -- one more stack, unless the cast time has just shown it already
+    n = now - heatRaisedAt < 0.3 and State.heat or math.min(MAX_HEAT, State.heat + 1)
+    if State.heat >= MAX_HEAT and now - (lastCast.fireblast or -100) < 1 then learn().heatRestart = true end
+  end
+  heatProbe = nil
+  State.heatDur = dur("heat")
+  setHeat(n, now + State.heatDur, "manager")
+end
+
+-- The manager says that a buff arrived ("applied"), changed ("updated") or went ("removed").
+onSignal = function(icon, kind)
+  local id = S.Num(icon.cooldownID)
+  local key = id and cdmKeyFor(id, icon)
+  if not key then return end
+  local now = GetTime()
+  local last = cdmLast[key]
+  if not last then last = {}; cdmLast[key] = last end
+  -- The same thing twice at the same instant is two stacks landing together, except when two icons show this buff
+  -- or when the player targets themselves (the manager then hears about their buffs twice).
+  if last.at == now and last.kind == kind and (last.id ~= id or not State.hostile) then return end
+  last.at, last.kind, last.id = now, kind, id
+  cdmHeard[key] = (cdmHeard[key] or 0) + 1
+  cdm[key], cdmStacks[key] = kind ~= "removed", nil
+  if cdm[key] then cdmSeen[key], cdmGone[key] = true, nil else cdmGone[key] = now end
+  cdmStale, costsStale, State.dirty = true, true, true
+  if State.demo then return end
+  State.restricted = aurasRestricted()
+  if not State.restricted then   -- the aura itself can be read, right now: combat may hide it before the next pass
+    leaving[key], auraCache[key] = nil, nil
+    UPDATE[key](now)
+    return
+  end
+  local checks = learn().checks
+  if type(checks) == "table" then checks.signals = "received" end
+
+  if kind == "removed" then
+    leaving[key] = now
+    return
+  end
+  if leaving[key] == now then
+    leaving[key], kind = nil, "updated"
+    if key == "heat" and pyroSpent then pyroSpent.gone = true end
+  end
+  takeOff(now, true)
+  if key == "heat" then
+    heatSignal(kind, now)
+  elseif key == "blast" then
+    -- a new window, with its first charge. (The following charges are counted by the casts that add them.)
+    if kind == "applied" then
+      pendingBlast, blastShownAt = nil, now
+      State.stacksDur = dur("blast")
+      setStacks(1, now + State.stacksDur, "manager")
+    end
+  elseif key == "barrage" or key == "clear" then   -- new, or started over
+    State[key].seen = now
+    setProc(State[key], key, true, "manager", now + dur(key), dur(key), now)
+  elseif kind == "applied" then
+    local lasts = dur(key)   -- (none for Presence of Mind: it stays until it is spent)
+    setProc(State[key], key, true, "manager", lasts and now + lasts, lasts, now)
+  end
+end
+
+-- What can be told to the player: "on" (the procs are followed), "off" (turned off in the game's options), "hidden"
+-- (by Edit Mode) or "partial" (with the keys of the procs it does not track). nil: this client, or this
+-- character, has no Cooldown Manager.
+local FOLLOWED = { heat = true, barrage = true, clear = true, blast = true }
+function State.Manager()
+  local CV = C_CooldownViewer
+  if not ns.isMage or type(CV) ~= "table" or S.Plain(S.Call(CV.IsCooldownViewerAvailable)) ~= true then return nil end
+  if C_CVar and S.Plain(S.Call(C_CVar.GetCVarBool, "cooldownViewerEnabled")) == false then return "off" end
+  local missing, listed = {}, {}
+  local ids = S.Call(CV.GetCooldownViewerCategorySet, 2, false)   -- 2: Tracked Buffs; the ones the character has
+  if type(ids) == "table" and not S.IsTable(ids) then
+    for _, id in ipairs(ids) do
+      local key = S.Num(id) and cdmKeyFor(id, {})
+      if key and FOLLOWED[key] and cdm[key] == nil and not listed[key] then
+        listed[key] = true
+        missing[#missing + 1] = key
+      end
+    end
+  end
+  if #missing == 0 then return "on" end
+  local viewer = _G[CDM_VIEWERS[1]]   -- (the icons: the bars are empty unless the player fills them)
+  if type(viewer) == "table" and frozen(viewer) then
+    -- (1: shown in combat only)
+    return (not State.combat and S.Num(viewer.visibleSetting) == 1) and "on" or "hidden"
+  end
+  table.sort(missing)
+  return "partial", missing
+end
+
 -- ------------------------------------------------------------------ spell casts
 -- Can the spell just cast end this proc? Yes when the proc is inferred. A proc read from its aura before
 -- combat can no longer be verified once auras are hidden: the cast ends it too. Not when Blizzard's
 -- Cooldown Manager shows it: its icon is the truth.
-local function inferred(p)
-  return p.source ~= "manager" and (State.restricted or p.source ~= "aura")
+local function inferred(p, key)
+  if p.source == "manager" then return cdm[key] == nil end   -- (nil: the icon has left the screen since)
+  return State.restricted or p.source ~= "aura"
 end
 
 local function onCast(spellID)
@@ -815,8 +1108,10 @@ local function onCast(spellID)
   local now = GetTime()
   if lastCast[key] and now - lastCast[key] < 0.25 then return end   -- same cast seen by two events
   lastCast[key] = now
+  takeOff(now, true)   -- what ended before this cast has ended
 
-  if key == "blast" then
+  -- (a charge that has just shown is the one of this cast: the game may announce the aura first)
+  if key == "blast" and now - blastShownAt >= 0.3 then
     -- (asked live: the state pass that refreshes State.restricted may not have run since combat started)
     if aurasRestricted() then
       countBlast(now)
@@ -827,10 +1122,17 @@ local function onCast(spellID)
     end
   end
 
-  if key == "pyro" and State.heat > 0 and (State.restricted or State.heatSource ~= "aura") then
-    setHeat(0, nil, "casts")
+  if key == "pyro" then
+    -- (if the manager has just said that the stacks are gone, it is this Pyroblast that spent them)
+    if not (pyroSpent and pyroSpent.gone and State.heat == 0 and now - pyroSpent.at < 0.5) then
+      pyroSpent = { at = now, from = State.heat, followed = false }
+    end
+    overlayPoll.pyro = nil   -- (a glow read before the cast says nothing any more)
+    if State.heat > 0 and (State.restricted or State.heatSource ~= "aura") then setHeat(0, nil, "casts") end
   end
-  if key == "missiles" and State.barrage.active and inferred(State.barrage) then
+  -- (when the manager follows the stacks, it says itself whether their time restarts)
+  if key == "fireblast" and State.heat >= MAX_HEAT and not followed("heat") then restartHeat(now) end
+  if key == "missiles" and State.barrage.active and inferred(State.barrage, "barrage") then
     setProc(State.barrage, "barrage", false)
   end
   if key == "eureka" then
@@ -842,7 +1144,7 @@ local function onCast(spellID)
     pomSpentAt = -100
     setProc(State.pom, "pom", true, "casts", nil, nil, now)
     State.pom.expire = nil
-  elseif CAST_TIME[key] and State.pom.active and State.pom.source ~= "manager" then
+  elseif CAST_TIME[key] and State.pom.active and (State.pom.source ~= "manager" or cdm.pom == nil) then
     -- The spell spends Presence of Mind, even while its aura can still be read: the spell that starts a fight
     -- is cast before combat hides the auras, and the aura would not be read again before the end of combat.
     pomSpentAt = now
@@ -867,8 +1169,8 @@ local ARMORS = { "magearmor", "icearmor", "frostarmor" }
 local remindedAt = -10
 local function updateReminders(now)
   local list = State.reminders
-  local db = ns.db or ns.DEFAULTS
-  if State.restricted or State.demo or State.combat or db.showReminders == false then
+  local want = (ns.db or ns.DEFAULTS).zones.remind   -- the reminders the player wants
+  if State.restricted or State.demo or State.combat then
     for i = #list, 1, -1 do list[i] = nil end
     remindedAt = -10
     return
@@ -876,7 +1178,7 @@ local function updateReminders(now)
   if now - remindedAt < 1 then return end   -- out of combat, one read per second is enough
   remindedAt = now
   for i = #list, 1, -1 do list[i] = nil end
-  if Spells.Known("intellect") and readAura("intellect") == "down" and readAura("brilliance") ~= "up" then
+  if want.intellect and Spells.Known("intellect") and readAura("intellect") == "down" and readAura("brilliance") ~= "up" then
     list[#list + 1] = "intellect"
   end
   local armor, worn = nil, false
@@ -886,23 +1188,34 @@ local function updateReminders(now)
       if readAura(key) == "up" then worn = true end
     end
   end
-  if armor and not worn then list[#list + 1] = armor end
+  if want.armor and armor and not worn then list[#list + 1] = armor end
   -- water, food and mana gem: to conjure when the bags have run out
-  if Spells.Known("water") or Spells.Known("food") then
+  local thirsty, hungry = want.water and Spells.Known("water"), want.food and Spells.Known("food")
+  if thirsty or hungry then
     local water, food = Spells.Supplies()
-    if Spells.Known("water") and not water then list[#list + 1] = "water" end
-    if Spells.Known("food") and not food then list[#list + 1] = "food" end
+    if thirsty and not water then list[#list + 1] = "water" end
+    if hungry and not food then list[#list + 1] = "food" end
   end
-  local gemSpell = Spells.GemSpell()   -- the best gem the character can conjure
+  local gemSpell = want.gem and Spells.GemSpell()   -- the best gem the character can conjure
   if gemSpell and not Spells.HasGemOf(gemSpell) then list[#list + 1] = "gemspell" end
 end
 
 -- ------------------------------------------------------------------ in-game checks
 -- What the game lets addons read in combat is written nowhere: Arcanum observes it and records it, for
 -- the /arc diag report.
+local managerCheckAt   -- when to look for the Cooldown Manager in this fight; false: done
 local function updateChecks(now)
   local l = learn()
   if type(l.checks) ~= "table" then l.checks = {} end
+  -- three seconds into a fight, once per fight: is the Cooldown Manager there? (not while the interface is hidden)
+  if not State.combat then
+    managerCheckAt = nil
+  elseif managerCheckAt == nil then
+    managerCheckAt = now + 3
+  elseif managerCheckAt and now >= managerCheckAt and not (UIParent and frozen(UIParent)) then
+    managerCheckAt = false
+    ns:Fire("MANAGER", State.Manager())
+  end
   local c = l.checks
   if State.restricted and not (c.mana and c.usable and c.cooldown) then
     if UnitPower then
@@ -944,7 +1257,9 @@ function State.Update()
   else
     State.restricted = aurasRestricted()
     readCosts(now)
+    if next(leaving) then cdmScanned = -1 end   -- (read again now: is the buff really gone?)
     scanCDM(now)
+    takeOff(now, not State.restricted)
     updatePower(now)
     updateEureka(now)
     updateClear(now)
@@ -962,7 +1277,9 @@ end
 function State.Reset()
   State.stacks, State.stacksExpire, State.stacksSource = 0, nil, "aura"
   State.heat, State.heatExpire, State.heatSource, State.heatCastCount = 0, nil, "aura", nil
-  pendingBlast, State.costCount = nil, nil
+  pendingBlast, pyroSpent, heatProbe, State.costCount = nil, nil, nil, nil
+  blastShownAt, heatSignalAt, heatRaisedAt = -100, -100, -100
+  for k in pairs(leaving) do leaving[k] = nil end
   for _, p in ipairs({ State.barrage, State.clear, State.power, State.pom, State.eureka }) do
     p.active, p.since, p.expire, p.source = false, nil, nil, nil
   end
@@ -1086,6 +1403,9 @@ ns:On("START", function()
   ns:RegisterUnitEvent("UNIT_SPELLCAST_CHANNEL_START", "player", cast)
 
   ns:RegisterEvent("SPELL_UPDATE_USABLE", function() costsStale = true; State.dirty = true end)
+  ns:On("SETTINGS", function(_, zone)   -- a reminder turned on or off shows right away
+    if zone == "remind" then remindedAt = -10; State.dirty = true end
+  end)
   -- the bags changed (something conjured or used up): read the reminders again right away
   ns:RegisterEvent("BAG_UPDATE_DELAYED", function() remindedAt = -10; State.dirty = true end)
 

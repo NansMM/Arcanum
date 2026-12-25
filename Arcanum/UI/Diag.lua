@@ -158,13 +158,21 @@ function Diag.Report()
   for id in pairs(State.overlay) do glow[#glow + 1] = tostring(id) end
   add(L["  glowing buttons: %s"], #glow > 0 and table.concat(glow, ", ") or L["no button"])
   local icons = {}
-  for _, key in ipairs({ "barrage", "clear", "power", "pom", "heat" }) do
+  for _, key in ipairs({ "blast", "barrage", "clear", "power", "pom", "heat" }) do
     if State.cdm[key] ~= nil then
       local extra = (State.cdmStacks and State.cdmStacks[key]) and string.format(" (%d)", State.cdmStacks[key]) or ""
       icons[#icons + 1] = key .. "=" .. (State.cdm[key] and L["active"] or L["off"]) .. extra
     end
   end
   add(L["  Cooldown Manager (tracked buffs): %s"], #icons > 0 and table.concat(icons, ", ") or L["no proc icon found"])
+  local heard = {}
+  for _, key in ipairs({ "blast", "barrage", "clear", "power", "pom", "heat" }) do
+    if State.cdmHeard[key] then heard[#heard + 1] = key .. "=" .. State.cdmHeard[key] end
+  end
+  add(L["  signals received from it: %s · Heating Up stacks corrected by the cast time: %d"],
+    #heard > 0 and table.concat(heard, ", ") or L["none"], State.heatFixes or 0)
+  local about = ns.Options.ManagerText()
+  if about then add("  " .. about) end
 
   add("")
   add(L["LEARNED IN GAME"])
@@ -179,6 +187,7 @@ function Diag.Report()
     yesno(l.mbGlow), yesno(l.mbCost), yesno(l.ccCost))
   add(L["  Pyroblast: base cast ratio %s, reduction per stack %s, cast time follows stacks: %s"],
     show(l.pyroRef), show(l.pyroStep), yesno(l.castTracks))
+  add(L["  Fire Blast at 3 stacks of Heating Up restarts their timer: %s"], l.heatRestart == nil and L["not seen yet"] or yesno(l.heatRestart))
 
   add("")
   add(L["CHECKED IN GAME (what the game lets addons read in combat)"])
@@ -186,6 +195,7 @@ function Diag.Report()
   add(L["  player mana: %s"], checks.mana and word(checks.mana) or L["not seen yet"])
   add(L["  \"spell usable / not enough mana\": %s"], checks.usable and word(checks.usable) or L["not seen yet"])
   add(L["  spell cooldowns: %s"], checks.cooldown and word(checks.cooldown) or L["not seen yet"])
+  add(L["  Cooldown Manager signals: %s"], checks.signals and L["received"] or L["not seen yet"])
 
   add("")
   add(L["LOG (last %d changes)"], #log)

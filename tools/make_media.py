@@ -153,8 +153,41 @@ def make_edge():
     polar_tex("circle-edge", 64, lambda r, a, u, v: 0.43 <= r <= 0.5, ss=4)
 
 
+def make_mage():
+    """The character in the picture of the HUD shown by the settings: a mage seen from behind (hat, robe, staff)."""
+    w, h = 64, 128
+    robe = mm.poly([(0.36, 0.36)] + mm.bezier((0.36, 0.36), (0.20, 0.62), (0.13, 0.95)) + mm.bezier((0.13, 0.95), (0.44, 1.0), (0.75, 0.95))
+                   + mm.bezier((0.75, 0.95), (0.68, 0.62), (0.53, 0.36)))
+    sleeves = mm.poly(mm.bezier((0.33, 0.38), (0.12, 0.44), (0.13, 0.64)) + mm.bezier((0.22, 0.65), (0.26, 0.54), (0.36, 0.48))
+                      + mm.bezier((0.52, 0.48), (0.64, 0.53), (0.70, 0.62)) + mm.bezier((0.79, 0.59), (0.72, 0.44), (0.55, 0.38)))
+    head = mm.rect(0.34, 0.27, 0.55, 0.37)
+    hat = mm.poly(mm.bezier((0.27, 0.27), (0.34, 0.12), (0.42, 0.03)) + mm.bezier((0.47, 0.0), (0.55, 0.0), (0.60, 0.03))
+                  + mm.bezier((0.54, 0.08), (0.58, 0.16), (0.62, 0.27)))
+
+    def brim(u, v):
+        return ((u - 0.445) / 0.33) ** 2 + ((v - 0.275) / 0.035) ** 2 <= 1
+
+    def staff(u, v):
+        x = 0.84 - (v - 0.14) * 0.07   # (leaning slightly)
+        return 0.16 <= v <= 0.97 and abs(u - x) <= 0.022
+
+    gem = mm.poly([(0.84, 0.03), (0.92, 0.085), (0.84, 0.14), (0.76, 0.085)])
+    light = [(mm.union(robe, sleeves), 0.72), (mm.union(head, staff), 0.55), (mm.union(hat, brim), 0.90), (gem, 1.0)]
+    px = [(255, 255, 255, 0)] * (w * h)
+    for shape, level in light:   # each shape is painted over the previous ones
+        v = int(round(255 * level))
+        for i, c in enumerate(mm.coverage(w, h, shape)):
+            if c > 0:
+                old, a = px[i][0], px[i][3] / 255
+                out = c + a * (1 - c)
+                g = int(round((v * c + old * a * (1 - c)) / out))
+                px[i] = (g, g, g, int(round(out * 255)))
+    mm.write_tga("mage", w, h, px)
+
+
 def main():
     make_edge()
+    make_mage()
     make_diamond()
     make_glow()
     make_halo()

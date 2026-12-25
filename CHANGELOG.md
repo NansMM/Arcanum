@@ -1,5 +1,40 @@
 # Arcanum changelog
 
+## 2.5.0 — 2026-12-25
+
+The rune arcs are now the timers:
+
+- Clearcasting and Missile Barrage are shown by their rune arc alone, larger than the icon it replaces. It empties from top to bottom as the proc runs out, with the seconds left inside its curve. For the last three seconds the whole arc turns white and the number grows.
+- Heating Up gets a third arc, below the character, around its crystals. It empties from left to right and shows the seconds left from the first stack.
+- The spell icons are still there: each proc can be shown as an arc, as an icon, or as both. `/arc decor` switches all three between arcs and icons.
+
+Settings, zone by zone:
+
+- The settings window is a picture of the HUD: click a zone to set it up, or the character for the whole HUD. The same settings are in the game's Options > AddOns list.
+- Each zone has its own size. Each active buff and each reminder can be turned off on its own, and so can the bar of the charges.
+- "No sound" can be picked for a single proc, in the settings or with `/arc sound barrage none`.
+- Your settings are kept: what you had hidden stays hidden, and if you had hidden the rune arcs you keep the icons.
+
+Procs and stacks now follow Blizzard's Cooldown Manager when it is on screen. It tells Arcanum when a proc it tracks arrives, changes or ends:
+
+- Heating Up stacks are counted as they land, even under Presence of Mind. When a critical Fire Blast gives two at once, Pyroblast's cast time completes the count.
+- Their 20 seconds restart when the game restarts them, at three stacks as well.
+- Missile Barrage and Clearcasting won again while they are up start their timer over. It used to keep running from the first one.
+- Arcane Blast charges end when the game removes them.
+- A hidden Cooldown Manager is frozen: its icons are no longer read. Arcanum then goes back to costs, cast times and button glows.
+- The settings and `/arc diag` say whether the Cooldown Manager is on, and which procs it does not track. If it is missing during a fight, the chat says so once.
+
+Heating Up is also tracked more reliably without it:
+
+- A Fire Blast at three stacks restarts their 20 seconds. The timer used to run out while the stacks were still up. Without the Cooldown Manager, Arcanum checks at the end of your fights that your client does restart it, and follows what it finds; `/arc diag` shows the answer.
+- Right after a Pyroblast, a late reading (cast time, button glow or Cooldown Manager) no longer brings the spent stacks back.
+- An "inactive" Cooldown Manager icon no longer clears Heating Up, Arcane Power or Presence of Mind unless it has shown them as active first.
+- The timer at three stacks no longer starts over when only the button glow confirms them.
+
+Also fixed: the Arcane Blast that starts a fight no longer counts for two charges when the game announces its aura before the cast.
+
+This version adds files: quit and restart the game, a `/reload` is not enough.
+
 ## 2.4.3 — 2026-12-22
 
 - Fixed Heating Up stack count drifting in combat: Pyroblast's base cast ratio and per-stack reduction are now learned only after the announced cast time has settled out of combat, and values learned by earlier versions are dropped so they are re-learned cleanly.
